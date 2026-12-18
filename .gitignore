@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+server/node_modules/
+client/node_modules/
+
+# Build outputs & caches
+dist/
+build/
+.vite/
+*.tsbuildinfo
+.cache/
+
+# Environment variables & secrets (keep *.example templates tracked)
+.env
+.env.*
+!.env.example
+!server/.env.example
+!client/.env.example
+
+# Keys & certificates
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Runtime uploads, temp files & logs
+uploads/
+server/uploads/
+tmp/
+temp/
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Test coverage
+coverage/
+.nyc_output/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

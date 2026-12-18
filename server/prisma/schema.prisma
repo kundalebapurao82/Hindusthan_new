@@ -1,0 +1,545 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  WORKER
+}
+
+enum OrderType {
+  FRESH
+  ADDITIONAL
+}
+
+enum OrderStatus {
+  TO_BILL
+  BILLED
+  DISPATCHED
+}
+
+enum TaxType {
+  CGST_SGST
+  IGST
+}
+
+enum CreditNoteReason {
+  PRODUCT_RETURN
+  DAMAGED_PRODUCT
+  INCORRECT_BILLING
+  EXCESS_BILLING
+  RATE_ADJUSTMENT
+  ORDER_CANCELLATION
+  OTHER
+}
+
+enum CreditNoteStatus {
+  ACTIVE
+  CANCELLED
+}
+
+model User {
+  id                String   @id @default(uuid())
+  username          String   @unique
+  password_hash     String
+  role              Role
+  mobile            String?
+  profile_completed Boolean  @default(false)
+  is_active         Boolean  @default(true)
+  token_version     Int      @default(0)
+  created_at        DateTime @default(now())
+  updated_at        DateTime @updatedAt
+
+  otp_tokens        OtpToken[]
+  worker_profile    WorkerProfile?
+  processed_orders  Order[]           @relation("ProcessedOrders")
+  purchase_invoices PurchaseInvoice[] @relation("CreatedPurchaseInvoices")
+  activity_logs     ActivityLog[]
+  notifications     Notification[]
+  recorded_payments Payment[]         @relation("RecordedPayments")
+  created_credits   CreditNote[]      @relation("CreatedCreditNotes")
+
+  @@index([mobile])
+  @@map("users")
+}
+
+model OtpToken {
+  id           String    @id @default(uuid())
+  user_id      String
+  otp_hash     String
+  expires_at   DateTime
+  attempts     Int       @default(0)
+  last_sent_at DateTime  @default(now())
+  used_at      DateTime?
+  created_at   DateTime  @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, created_at])
+  @@map("otp_tokens")
+}
+
+model Party {
+  id           String   @id @default(uuid())
+  firm_name    String
+  owner_name   String
+  mobile       String
+  email        String?
+  gstin        String   @default("")
+  bill_address String
+  ship_address String
+  state        String
+  shop_id_opt  String?
+  is_active    Boolean  @default(true)
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  orders        Order[]
+  pending_items PendingOrderItem[]
+  payments      Payment[]
+  credit_notes  CreditNote[]
+
+  @@index([firm_name])
+  @@index([is_active])
+  @@map("parties")
+}
+
+model WorkerProfile {
+  id         String   @id @default(uuid())
+  user_id    String   @unique
+  full_name  String
+  mobile     String
+  email      String
+  address    String
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("worker_profiles")
+}
+
+model ShopSettings {
+  id                 Int      @id @default(1)
+  firm_name          String   @default("M/S Hindustan-Brassiers")
+  logo_url           String?
+  address            String   @default("Shop No. 1, Station Road, Opp. Gurunanak Market, Gandhinagar (Kolhapur), Maharashtra")
+  state              String   @default("Maharashtra")
+  gstin              String   @default("27ABNPV4430D1ZJ")
+  email              String?
+  mobile             String?
+  payment_qr_url     String?
+  invoice_seq        Int      @default(401)
+  invoice_fy         String   @default("26-27")
+  terms_of_payment   String   @default("Immediate / UPI")
+  // GST slab for garments: rate per piece <= threshold -> gst_rate_low, else gst_rate_high
+  gst_slab_threshold Decimal  @default(2500) @db.Decimal(10, 2)
+  gst_rate_low       Decimal  @default(5) @db.Decimal(5, 2)
+  gst_rate_high      Decimal  @default(18) @db.Decimal(5, 2)
+  credit_note_prefix String   @default("CN")
+  credit_note_seq    Int      @default(1)
+  updated_at         DateTime @updatedAt
+
+  @@map("shop_settings")
+}
+
+model Company {
+  id         String   @id @default(uuid())
+  name       String   @unique
+  image_url  String?
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  products Product[]
+
+  @@map("companies")
+}
+
+model Category {
+  id         String   @id @default(uuid())
+  name       String   @unique
+  sizes      String[]
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  products      Product[]
+  invoice_items SalesInvoiceItem[]
+
+  @@map("categories")
+}
+
+model Product {
+  id              String   @id @default(uuid())
+  company_id      String
+  category_id     String
+  name            String
+  mrp             Decimal? @db.Decimal(10, 2)
+  markdown_pct    Float?
+  rate            Decimal? @db.Decimal(10, 2)
+  rate_is_manual  Boolean  @default(false)
+  gst_pct         Decimal? @db.Decimal(5, 2)
+  pieces_per_pack Int
+  hsn_code        String   @default("6212")
+  image_urls      String[] @default([])
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  company       Company            @relation(fields: [company_id], references: [id], onDelete: Cascade)
+  category      Category           @relation(fields: [category_id], references: [id])
+  variants      ProductVariant[]
+  invoice_items SalesInvoiceItem[]
+
+  @@unique([company_id, name])
+  @@index([company_id, category_id])
+  @@index([name])
+  @@map("products")
+}
+
+model ProductVariant {
+  id          String   @id @default(uuid())
+  product_id  String
+  color       String
+  size        String
+  stock_packs Int      @default(0)
+  is_active   Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  product       Product            @relation(fields: [product_id], references: [id], onDelete: Cascade)
+  order_items   OrderItem[]
+  pending_items PendingOrderItem[]
+  credit_items  CreditNoteItem[]
+
+  @@unique([product_id, color, size])
+  @@index([product_id])
+  @@index([product_id, is_active])
+  @@index([color])
+  @@map("product_variants")
+}
+
+model Order {
+  id              String      @id @default(uuid())
+  order_number    String      @unique
+  party_id        String
+  order_type      OrderType   @default(FRESH)
+  parent_order_id String?
+  status          OrderStatus @default(TO_BILL)
+  shipping_date   DateTime?
+  no_of_parcels   Int?
+  transport_name  String?
+  processed_by    String?
+  billed_at       DateTime?
+  dispatched_at   DateTime?
+  bill_draft_json Json?
+  created_at      DateTime    @default(now())
+  updated_at      DateTime    @updatedAt
+
+  party         Party              @relation(fields: [party_id], references: [id])
+  processor     User?              @relation("ProcessedOrders", fields: [processed_by], references: [id])
+  parent_order  Order?             @relation("AdditionalOrders", fields: [parent_order_id], references: [id])
+  child_orders  Order[]            @relation("AdditionalOrders")
+  items         OrderItem[]
+  pending_items PendingOrderItem[]
+  sales_invoice SalesInvoice?
+
+  @@index([party_id, status])
+  @@index([status, created_at])
+  @@index([parent_order_id])
+  @@map("orders")
+}
+
+model OrderItem {
+  id              String   @id @default(uuid())
+  order_id        String
+  variant_id      String
+  ordered_packs   Int
+  billed_packs    Int      @default(0)
+  pieces_per_pack Int      @default(1)
+  total_pcs       Int      @default(0)
+  mrp_snapshot    Decimal? @db.Decimal(10, 2)
+  markdown_pct    Float    @default(0)
+  computed_rate   Decimal? @db.Decimal(10, 2)
+  discount_pct    Decimal? @db.Decimal(5, 2)
+  line_amount     Decimal? @db.Decimal(12, 2)
+  created_at      DateTime @default(now())
+
+  order   Order          @relation(fields: [order_id], references: [id], onDelete: Cascade)
+  variant ProductVariant @relation(fields: [variant_id], references: [id])
+
+  @@index([order_id])
+  @@index([variant_id])
+  @@map("order_items")
+}
+
+model PendingOrderItem {
+  id                String   @id @default(uuid())
+  order_id          String
+  party_id          String
+  variant_id        String
+  unfulfilled_packs Int
+  created_at        DateTime @default(now())
+
+  order   Order          @relation(fields: [order_id], references: [id], onDelete: Cascade)
+  party   Party          @relation(fields: [party_id], references: [id])
+  variant ProductVariant @relation(fields: [variant_id], references: [id])
+
+  @@index([party_id])
+  @@index([order_id])
+  @@index([variant_id])
+  @@map("pending_order_items")
+}
+
+model SalesInvoice {
+  id                  String   @id @default(uuid())
+  invoice_no          String   @unique
+  order_id            String   @unique
+  snapshot_json       Json
+  tax_type            TaxType
+  subtotal            Decimal  @default(0) @db.Decimal(12, 2)
+  cgst_amount         Decimal  @default(0) @db.Decimal(12, 2)
+  sgst_amount         Decimal  @default(0) @db.Decimal(12, 2)
+  igst_amount         Decimal  @default(0) @db.Decimal(12, 2)
+  amount_with_gst     Decimal  @default(0) @db.Decimal(12, 2)
+  discount_pct        Decimal  @default(0) @db.Decimal(5, 2)
+  discount_amount     Decimal  @default(0) @db.Decimal(12, 2)
+  round_off           Decimal  @default(0) @db.Decimal(10, 2)
+  grand_total         Decimal  @db.Decimal(12, 2)
+  // v2 billing engine (discount before GST, multiple discounts, charges, place of supply)
+  calc_version        Int      @default(1)
+  place_of_supply     String?
+  gross_amount        Decimal  @default(0) @db.Decimal(12, 2)
+  item_discount_total Decimal  @default(0) @db.Decimal(12, 2)
+  bill_discount_total Decimal  @default(0) @db.Decimal(12, 2)
+  total_discount      Decimal  @default(0) @db.Decimal(12, 2)
+  charges_total       Decimal  @default(0) @db.Decimal(12, 2)
+  taxable_amount      Decimal  @default(0) @db.Decimal(12, 2)
+  discounts_json      Json?
+  charges_json        Json?
+  created_by          String?
+  created_at          DateTime @default(now())
+
+  order        Order              @relation(fields: [order_id], references: [id])
+  items        SalesInvoiceItem[]
+  payments     Payment[]
+  credit_notes CreditNote[]
+
+  @@index([created_at])
+  @@index([tax_type])
+  @@map("sales_invoices")
+}
+
+model SalesInvoiceItem {
+  id                   String   @id @default(uuid())
+  invoice_id           String
+  order_item_id        String?
+  product_id           String?
+  category_id          String?
+  variant_id           String?
+  product_name         String
+  item_style           String
+  hsn_code             String
+  color                String
+  size_label           String
+  pieces_per_pack      Int
+  packs                Int
+  qty_pcs              Int
+  mrp                  Decimal? @db.Decimal(10, 2)
+  rate                 Decimal  @db.Decimal(10, 2)
+  gross_amount         Decimal  @db.Decimal(12, 2)
+  item_discount_amount Decimal  @default(0) @db.Decimal(12, 2)
+  bill_discount_amount Decimal  @default(0) @db.Decimal(12, 2)
+  taxable_amount       Decimal  @db.Decimal(12, 2)
+  gst_pct              Decimal  @db.Decimal(5, 2)
+  cgst_amount          Decimal  @default(0) @db.Decimal(12, 2)
+  sgst_amount          Decimal  @default(0) @db.Decimal(12, 2)
+  igst_amount          Decimal  @default(0) @db.Decimal(12, 2)
+  line_total           Decimal  @db.Decimal(12, 2)
+  created_at           DateTime @default(now())
+
+  invoice           SalesInvoice     @relation(fields: [invoice_id], references: [id], onDelete: Cascade)
+  product           Product?         @relation(fields: [product_id], references: [id], onDelete: SetNull)
+  category          Category?        @relation(fields: [category_id], references: [id], onDelete: SetNull)
+  credit_note_items CreditNoteItem[]
+
+  @@index([invoice_id])
+  @@index([product_id])
+  @@index([category_id])
+  @@map("sales_invoice_items")
+}
+
+model Payment {
+  id         String   @id @default(uuid())
+  invoice_id String?
+  party_id   String
+  amount     Decimal  @db.Decimal(12, 2)
+  mode       String
+  reference  String?
+  notes      String?
+  paid_at    DateTime @default(now())
+  created_by String
+  created_at DateTime @default(now())
+
+  invoice SalesInvoice? @relation(fields: [invoice_id], references: [id])
+  party   Party         @relation(fields: [party_id], references: [id])
+  creator User          @relation("RecordedPayments", fields: [created_by], references: [id])
+
+  @@index([invoice_id])
+  @@index([party_id, paid_at])
+  @@index([paid_at])
+  @@map("payments")
+}
+
+model CreditNote {
+  id              String           @id @default(uuid())
+  credit_note_no  String           @unique
+  invoice_id      String?
+  party_id        String
+  note_date       DateTime         @default(now())
+  reason          CreditNoteReason
+  remarks         String?
+  status          CreditNoteStatus @default(ACTIVE)
+  tax_type        TaxType
+  place_of_supply String?
+  restock         Boolean          @default(false)
+  taxable_amount  Decimal          @db.Decimal(12, 2)
+  cgst_amount     Decimal          @default(0) @db.Decimal(12, 2)
+  sgst_amount     Decimal          @default(0) @db.Decimal(12, 2)
+  igst_amount     Decimal          @default(0) @db.Decimal(12, 2)
+  total_tax       Decimal          @default(0) @db.Decimal(12, 2)
+  round_off       Decimal          @default(0) @db.Decimal(10, 2)
+  total_amount    Decimal          @db.Decimal(12, 2)
+  snapshot_json   Json
+  created_by      String
+  cancelled_by    String?
+  cancelled_at    DateTime?
+  cancel_reason   String?
+  created_at      DateTime         @default(now())
+  updated_at      DateTime         @updatedAt
+
+  invoice SalesInvoice?    @relation(fields: [invoice_id], references: [id], onDelete: Restrict)
+  party   Party            @relation(fields: [party_id], references: [id])
+  creator User             @relation("CreatedCreditNotes", fields: [created_by], references: [id])
+  items   CreditNoteItem[]
+
+  @@index([invoice_id])
+  @@index([party_id, note_date])
+  @@index([note_date])
+  @@map("credit_notes")
+}
+
+model CreditNoteItem {
+  id              String   @id @default(uuid())
+  credit_note_id  String
+  invoice_item_id String?
+  variant_id      String?
+  mrp             Decimal? @db.Decimal(10, 2)
+  packs           Int      @default(0)
+  qty_pcs         Int      @default(0)
+  rate            Decimal  @db.Decimal(10, 2)
+  taxable_amount  Decimal  @db.Decimal(12, 2)
+  gst_pct         Decimal  @db.Decimal(5, 2)
+  cgst_amount     Decimal  @default(0) @db.Decimal(12, 2)
+  sgst_amount     Decimal  @default(0) @db.Decimal(12, 2)
+  igst_amount     Decimal  @default(0) @db.Decimal(12, 2)
+  line_total      Decimal  @db.Decimal(12, 2)
+
+  credit_note  CreditNote        @relation(fields: [credit_note_id], references: [id], onDelete: Cascade)
+  invoice_item SalesInvoiceItem? @relation(fields: [invoice_item_id], references: [id], onDelete: Restrict)
+  variant      ProductVariant?   @relation(fields: [variant_id], references: [id], onDelete: SetNull)
+
+  @@index([credit_note_id])
+  @@index([invoice_item_id])
+  @@index([variant_id])
+  @@map("credit_note_items")
+}
+
+model RolePermission {
+  role       Role
+  permission String
+  allowed    Boolean
+  updated_by String?
+  updated_at DateTime @updatedAt
+
+  @@id([role, permission])
+  @@map("role_permissions")
+}
+
+model PurchaseInvoice {
+  id            String   @id @default(uuid())
+  supplier_name String
+  invoice_no    String
+  invoice_date  DateTime
+  amount        Decimal  @db.Decimal(12, 2)
+  scan_url      String?
+  created_by    String?
+  created_at    DateTime @default(now())
+
+  creator User? @relation("CreatedPurchaseInvoices", fields: [created_by], references: [id])
+
+  @@index([invoice_no])
+  @@index([supplier_name])
+  @@map("purchase_invoices")
+}
+
+model ActivityLog {
+  id           String   @id @default(uuid())
+  actor_id     String
+  action_type  String
+  entity_type  String?
+  entity_id    String?
+  details_json Json?
+  timestamp    DateTime @default(now())
+
+  actor User @relation(fields: [actor_id], references: [id])
+
+  @@index([actor_id, timestamp])
+  @@index([timestamp])
+  @@map("activity_logs")
+}
+
+model Notification {
+  id          String   @id @default(uuid())
+  user_id     String
+  type        String
+  title       String
+  message     String
+  target_path String
+  order_id    String?
+  is_read     Boolean  @default(false)
+  created_at  DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, is_read, created_at])
+  @@index([user_id, created_at])
+  @@map("notifications")
+}
+
+model UploadedAsset {
+  id         String   @id @default(uuid())
+  folder     String
+  filename   String
+  mime_type  String
+  data       Bytes
+  created_at DateTime @default(now())
+
+  @@unique([folder, filename])
+  @@map("uploaded_assets")
+}
+
+model BackupLog {
+  id         String   @id @default(uuid())
+  type       String
+  status     String
+  message    String
+  created_at DateTime @default(now())
+
+  @@index([created_at])
+  @@map("backup_logs")
+}

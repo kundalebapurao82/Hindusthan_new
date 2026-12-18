@@ -1,0 +1,124 @@
+import { useState } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import { X } from 'lucide-react';
+import { NavLink, Outlet } from 'react-router-dom';
+import { useBackClose } from '../hooks/useBackClose';
+import { LayoutHeader } from './LayoutHeader';
+import { useAuthStore } from '../stores/authStore';
+import { userHasAnyPermission, type Permission } from '../lib/permissions';
+
+export interface SidebarNavItem {
+  to: string;
+  end?: boolean;
+  label: string;
+  icon: LucideIcon;
+  badge?: string;
+  /** Shown only when the user holds at least one of these permissions. */
+  anyOf?: readonly Permission[];
+}
+
+interface StaffShellProps {
+  homeTo: string;
+  navItems: readonly SidebarNavItem[];
+}
+
+export function StaffShell({ homeTo, navItems: allNavItems }: StaffShellProps) {
+  const user = useAuthStore((s) => s.user);
+  const navItems = allNavItems.filter((item) => !item.anyOf || userHasAnyPermission(user, item.anyOf));
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [desktopOpen, setDesktopOpen] = useState(true);
+
+  useBackClose(mobileOpen, () => setMobileOpen(false));
+
+  const handleToggle = () => {
+    if (window.innerWidth < 1024) {
+      setMobileOpen((prev) => !prev);
+    } else {
+      setDesktopOpen((prev) => !prev);
+    }
+  };
+
+  const renderLinks = (onItemClick?: () => void) => (
+    <nav className="p-3 space-y-1">
+      {navItems.map(({ to, end, label, icon: Icon, badge }) => (
+        <NavLink
+          key={to}
+          to={to}
+          end={end}
+          onClick={onItemClick}
+          className={({ isActive }) =>
+            `flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
+              isActive
+                ? 'bg-[#1B2A4A] text-white shadow-xs'
+                : 'text-slate-700 hover:bg-slate-100 hover:text-navy'
+            }`
+          }
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Icon className="w-4 h-4 shrink-0" />
+            <span className="truncate">{label}</span>
+          </span>
+          {badge && (
+            <span className="px-2 py-0.5 rounded-full bg-amberB2B text-white text-[11px] font-bold shrink-0">
+              {badge}
+            </span>
+          )}
+        </NavLink>
+      ))}
+    </nav>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      <LayoutHeader
+        homeTo={homeTo}
+        showSidebarToggle
+        onToggleSidebar={handleToggle}
+      />
+
+      <div className="flex-1 flex relative">
+        {/* Desktop Collapsible Left Sidebar */}
+        <aside
+          className={`hidden lg:block bg-white border-r border-slate-200 transition-all duration-200 shrink-0 ${
+            desktopOpen ? 'w-60' : 'w-0 overflow-hidden border-r-0'
+          }`}
+        >
+          <div className="w-60 sticky top-14 max-h-[calc(100vh-3.5rem)] overflow-y-auto">
+            {renderLinks()}
+          </div>
+        </aside>
+
+        {/* Mobile Slide-Over Drawer + Dark Backdrop */}
+        {mobileOpen && (
+          <div className="fixed inset-0 z-40 lg:hidden flex">
+            <div
+              className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
+              onClick={() => setMobileOpen(false)}
+            />
+            <aside className="relative z-50 w-72 max-w-[82vw] bg-white h-full shadow-2xl border-r border-slate-200 flex flex-col">
+              <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 bg-[#1B2A4A] text-white shrink-0">
+                <span className="text-sm font-bold tracking-tight">Navigation</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileOpen(false)}
+                  className="p-1.5 rounded-lg hover:bg-white/10"
+                  aria-label="Close sidebar"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto">
+                {renderLinks(() => setMobileOpen(false))}
+              </div>
+            </aside>
+          </div>
+        )}
+
+        {/* Main Workspace Content */}
+        <main className="flex-1 min-w-0 max-w-7xl w-full mx-auto px-3 sm:px-6 py-5">
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  );
+}

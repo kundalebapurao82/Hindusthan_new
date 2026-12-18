@@ -1,0 +1,375 @@
+import { Prisma, PrismaClient } from '@prisma/client';
+import cron from 'node-cron';
+import { env } from '../config/env';
+import { prisma } from '../lib/prisma';
+
+/** Nullable JSON columns must be written back as Prisma.DbNull, not a plain null. */
+const jsonOrDbNull = (v: Prisma.JsonValue | null) =>
+  v === null ? Prisma.DbNull : (v as Prisma.InputJsonValue);
+
+let scheduledTask: ReturnType<typeof cron.schedule> | null = null;
+let backupInFlight = false;
+
+export async function getBackupStatus() {
+  const [logs, lastSuccess] = await Promise.all([
+    prisma.backupLog.findMany({
+      orderBy: { created_at: 'desc' },
+      take: 20,
+    }),
+    prisma.backupLog.findFirst({
+      where: { type: 'SUPABASE_SYNC', status: 'SUCCESS' },
+      orderBy: { created_at: 'desc' },
+    }),
+  ]);
+
+  return {
+    supabase_configured: Boolean(env.SUPABASE_BACKUP_DATABASE_URL),
+    daily_schedule: '20:30 IST',
+    last_supabase_success_at: lastSuccess?.created_at ?? null,
+    logs,
+  };
+}
+
+export async function runSupabaseBackup(
+  trigger: 'MANUAL' | 'SCHEDULED' = 'MANUAL'
+): Promise<{
+  ok: boolean;
+  offline: boolean;
+  message: string;
+  counts?: Record<string, number>;
+}> {
+  if (!env.SUPABASE_BACKUP_DATABASE_URL) {
+    const msg =
+      'SUPABASE_BACKUP_DATABASE_URL is not configured in server/.env. Local database is running safely.';
+    await prisma.backupLog.create({
+      data: {
+        type: 'SUPABASE_SYNC',
+        status: 'FAILED',
+        message: `[${trigger}] ${msg}`,
+      },
+    });
+    return { ok: false, offline: false, message: msg };
+  }
+
+  if (backupInFlight) {
+    return { ok: false, offline: false, message: 'A Supabase backup is already in progress.' };
+  }
+
+  backupInFlight = true;
+  const remote = new PrismaClient({
+    datasources: {
+      db: { url: env.SUPABASE_BACKUP_DATABASE_URL },
+    },
+  });
+
+  try {
+    await remote.$connect();
+
+    const [
+      shopSettings,
+      users,
+      workerProfiles,
+      parties,
+      companies,
+      categories,
+      products,
+      variants,
+      orders,
+      orderItems,
+      salesInvoices,
+      pendingItems,
+      activityLogs,
+      uploadedAssets,
+      invoiceItems,
+      payments,
+      creditNotes,
+      creditNoteItems,
+      rolePermissions,
+    ] = await Promise.all([
+      prisma.shopSettings.findMany(),
+      prisma.user.findMany(),
+      prisma.workerProfile.findMany(),
+      prisma.party.findMany(),
+      prisma.company.findMany(),
+      prisma.category.findMany(),
+      prisma.product.findMany(),
+      prisma.productVariant.findMany(),
+      prisma.order.findMany(),
+      prisma.orderItem.findMany(),
+      prisma.salesInvoice.findMany(),
+      prisma.pendingOrderItem.findMany(),
+      prisma.activityLog.findMany(),
+      prisma.uploadedAsset.findMany(),
+      prisma.salesInvoiceItem.findMany(),
+      prisma.payment.findMany(),
+      prisma.creditNote.findMany(),
+      prisma.creditNoteItem.findMany(),
+      prisma.rolePermission.findMany(),
+    ]);
+
+    const upsertInBatches = async <T>(
+      items: T[],
+      fn: (item: T) => Promise<unknown>,
+      batchSize = 10
+    ) => {
+      for (let i = 0; i < items.length; i += batchSize) {
+        await Promise.all(items.slice(i, i + batchSize).map(fn));
+      }
+    };
+
+    // Sync in strict foreign-key dependency order using batched idempotent upserts
+    await upsertInBatches(shopSettings, (s) =>
+      remote.shopSettings.upsert({ where: { id: s.id }, create: s, update: s })
+    );
+    await upsertInBatches(users, (u) =>
+      remote.user.upsert({ where: { id: u.id }, create: u, update: u })
+    );
+    await upsertInBatches(workerProfiles, (wp) =>
+      remote.workerProfile.upsert({ where: { id: wp.id }, create: wp, update: wp })
+    );
+    await upsertInBatches(parties, (party) =>
+      remote.party.upsert({ where: { id: party.id }, create: party, update: party })
+    );
+    await upsertInBatches(companies, (c) =>
+      remote.company.upsert({ where: { id: c.id }, create: c, update: c })
+    );
+    await upsertInBatches(categories, (cat) =>
+      remote.category.upsert({ where: { id: cat.id }, create: cat, update: cat })
+    );
+    await upsertInBatches(products, (prod) =>
+      remote.product.upsert({ where: { id: prod.id }, create: prod, update: prod })
+    );
+    await upsertInBatches(variants, (v) =>
+      remote.productVariant.upsert({ where: { id: v.id }, create: v, update: v })
+    );
+
+    const rootOrders = orders.filter((o) => !o.parent_order_id);
+    const childOrders = orders.filter((o) => Boolean(o.parent_order_id));
+    const upsertOrder = (o: (typeof orders)[number]) => {
+      const data = { ...o, bill_draft_json: jsonOrDbNull(o.bill_draft_json) };
+      return remote.order.upsert({ where: { id: o.id }, create: data, update: data });
+    };
+    await upsertInBatches(rootOrders, upsertOrder);
+    await upsertInBatches(childOrders, upsertOrder);
+
+    await upsertInBatches(orderItems, (oi) =>
+      remote.orderItem.upsert({ where: { id: oi.id }, create: oi, update: oi })
+    );
+    await upsertInBatches(salesInvoices, (inv) => {
+      const data = {
+        ...inv,
+        snapshot_json: inv.snapshot_json as Prisma.InputJsonValue,
+        discounts_json: jsonOrDbNull(inv.discounts_json),
+        charges_json: jsonOrDbNull(inv.charges_json),
+      };
+      return remote.salesInvoice.upsert({ where: { id: inv.id }, create: data, update: data });
+    });
+    await upsertInBatches(invoiceItems, (item) =>
+      remote.salesInvoiceItem.upsert({ where: { id: item.id }, create: item, update: item })
+    );
+    await upsertInBatches(payments, (pay) =>
+      remote.payment.upsert({ where: { id: pay.id }, create: pay, update: pay })
+    );
+    await upsertInBatches(creditNotes, (cn) => {
+      const data = { ...cn, snapshot_json: cn.snapshot_json as Prisma.InputJsonValue };
+      return remote.creditNote.upsert({ where: { id: cn.id }, create: data, update: data });
+    });
+    await upsertInBatches(creditNoteItems, (cni) =>
+      remote.creditNoteItem.upsert({ where: { id: cni.id }, create: cni, update: cni })
+    );
+    await upsertInBatches(rolePermissions, (rp) =>
+      remote.rolePermission.upsert({
+        where: { role_permission: { role: rp.role, permission: rp.permission } },
+        create: rp,
+        update: rp,
+      })
+    );
+    await upsertInBatches(pendingItems, (pi) =>
+      remote.pendingOrderItem.upsert({ where: { id: pi.id }, create: pi, update: pi })
+    );
+    await upsertInBatches(activityLogs, (al) => {
+      const data = {
+        ...al,
+        details_json:
+          al.details_json === null ? Prisma.JsonNull : (al.details_json as Prisma.InputJsonValue),
+      };
+      return remote.activityLog.upsert({ where: { id: al.id }, create: data, update: data });
+    });
+    await upsertInBatches(uploadedAssets, (asset) =>
+      remote.uploadedAsset.upsert({ where: { id: asset.id }, create: asset, update: asset })
+    );
+
+    const counts = {
+      parties: parties.length,
+      products: products.length,
+      variants: variants.length,
+      orders: orders.length,
+      invoices: salesInvoices.length,
+      payments: payments.length,
+      credit_notes: creditNotes.length,
+    };
+
+    const msg = `[${trigger}] Synced ${parties.length} parties, ${products.length} products, ${orders.length} orders, ${salesInvoices.length} invoices (${payments.length} payments, ${creditNotes.length} credit notes) to Supabase.`;
+    await prisma.backupLog.create({
+      data: {
+        type: 'SUPABASE_SYNC',
+        status: 'SUCCESS',
+        message: msg,
+      },
+    });
+
+    return { ok: true, offline: false, message: msg, counts };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isOffline =
+      /P1001|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|Can't reach database/i.test(rawMsg);
+    const msg = isOffline
+      ? 'Offline — Supabase backup skipped, local data is safe'
+      : `Supabase backup failed: ${rawMsg.slice(0, 220)}`;
+
+    if (isOffline) {
+      console.warn(`[Backup] ${msg}`);
+    } else {
+      console.error(`[Backup] ${msg}`);
+    }
+
+    await prisma.backupLog.create({
+      data: {
+        type: 'SUPABASE_SYNC',
+        status: 'FAILED',
+        message: `[${trigger}] ${msg}`,
+      },
+    });
+
+    return { ok: false, offline: isOffline, message: msg };
+  } finally {
+    backupInFlight = false;
+    await remote.$disconnect().catch(() => undefined);
+  }
+}
+
+export async function generateLocalSnapshotExport() {
+  const [
+    shopSettings,
+    users,
+    workerProfiles,
+    parties,
+    companies,
+    categories,
+    products,
+    variants,
+    orders,
+    orderItems,
+    salesInvoices,
+    pendingItems,
+    activityLogs,
+    uploadedAssets,
+    invoiceItems,
+    payments,
+    creditNotes,
+    creditNoteItems,
+    rolePermissions,
+  ] = await Promise.all([
+    prisma.shopSettings.findMany(),
+    prisma.user.findMany({
+      select: {
+        id: true,
+        username: true,
+        role: true,
+        mobile: true,
+        profile_completed: true,
+        is_active: true,
+        created_at: true,
+        updated_at: true,
+      },
+    }),
+    prisma.workerProfile.findMany(),
+    prisma.party.findMany(),
+    prisma.company.findMany(),
+    prisma.category.findMany(),
+    prisma.product.findMany(),
+    prisma.productVariant.findMany(),
+    prisma.order.findMany(),
+    prisma.orderItem.findMany(),
+    prisma.salesInvoice.findMany(),
+    prisma.pendingOrderItem.findMany(),
+    prisma.activityLog.findMany(),
+    prisma.uploadedAsset.findMany({
+      select: { id: true, folder: true, filename: true, mime_type: true, created_at: true },
+    }),
+    prisma.salesInvoiceItem.findMany(),
+    prisma.payment.findMany(),
+    prisma.creditNote.findMany(),
+    prisma.creditNoteItem.findMany(),
+    prisma.rolePermission.findMany(),
+  ]);
+
+  const snapshot = {
+    exported_at: new Date().toISOString(),
+    firm: shopSettings[0]?.firm_name ?? 'M/S Hindustan-Brassiers',
+    counts: {
+      parties: parties.length,
+      companies: companies.length,
+      categories: categories.length,
+      products: products.length,
+      variants: variants.length,
+      orders: orders.length,
+      sales_invoices: salesInvoices.length,
+      pending_items: pendingItems.length,
+      payments: payments.length,
+      credit_notes: creditNotes.length,
+    },
+    tables: {
+      shop_settings: shopSettings,
+      users,
+      worker_profiles: workerProfiles,
+      parties,
+      companies,
+      categories,
+      products,
+      product_variants: variants,
+      orders,
+      order_items: orderItems,
+      sales_invoices: salesInvoices,
+      pending_order_items: pendingItems,
+      activity_logs: activityLogs,
+      uploaded_assets_index: uploadedAssets,
+      sales_invoice_items: invoiceItems,
+      payments,
+      credit_notes: creditNotes,
+      credit_note_items: creditNoteItems,
+      role_permissions: rolePermissions,
+    },
+  };
+
+  await prisma.backupLog.create({
+    data: {
+      type: 'LOCAL_EXPORT',
+      status: 'SUCCESS',
+      message: `Exported local snapshot (${parties.length} parties, ${products.length} products, ${orders.length} orders, ${salesInvoices.length} invoices).`,
+    },
+  });
+
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  return {
+    filename: `Hindustan-Brassiers-Backup-${stamp}.json`,
+    jsonBuffer: Buffer.from(JSON.stringify(snapshot, null, 2), 'utf8'),
+  };
+}
+
+export function startScheduledBackups(): void {
+  if (env.NODE_ENV === 'test' || scheduledTask) return;
+  if (!env.SUPABASE_BACKUP_DATABASE_URL) {
+    console.log('[Backup] Daily Supabase sync disabled (SUPABASE_BACKUP_DATABASE_URL not set).');
+    return;
+  }
+
+  scheduledTask = cron.schedule(
+    '30 20 * * *',
+    () => {
+      void runSupabaseBackup('SCHEDULED');
+    },
+    { timezone: 'Asia/Kolkata' }
+  );
+  console.log('[Backup] Scheduled automatic daily Supabase backup at 20:30 IST.');
+}

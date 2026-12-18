@@ -1,0 +1,11 @@
+.git
+.gitignore
+**/.git
+**/node_modules
+**/dist
+**/uploads
+**/.env
+**/.env.*
+*.log
+*.pdf
+*.tsbuildinfo
