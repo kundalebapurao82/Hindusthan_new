@@ -5,75 +5,93 @@ import { emitAuditCreated } from '../lib/socketHub';
 import { HttpError } from '../utils/httpError';
 import { roleHasPermission, type Permission } from './permissions';
 
-/** Which permission is needed to manage accounts of a given role. */
+/** Which permission is needed to manage accounts of a given role inside a tenant. */
 export function permissionForManagingRole(role: Role): Permission {
   if (role === Role.WORKER) return 'workers.manage';
   return 'admins.manage';
 }
 
-export async function manageableRoles(actorRole: Role): Promise<Role[]> {
+export async function manageableRoles(actorRole: Role, tenantId: string): Promise<Role[]> {
   const roles: Role[] = [];
-  for (const role of [Role.WORKER, Role.ADMIN, Role.SUPER_ADMIN]) {
-    if (await roleHasPermission(actorRole, permissionForManagingRole(role))) roles.push(role);
+  for (const role of [Role.WORKER, Role.ADMIN] as const) {
+    if (await roleHasPermission(actorRole, permissionForManagingRole(role), tenantId)) {
+      roles.push(role);
+    }
   }
   return roles;
 }
 
 /**
- * Prevents privilege escalation: an actor may only create or change accounts whose role
- * they are allowed to manage, never their own account, and never the last active Super Admin.
+ * Prevents privilege escalation: shop staff can never create or alter SUPER_ADMIN accounts,
+ * cannot modify their own account from User Management, and cannot remove the last active Admin.
  */
 export async function assertCanManageRole(
-  actor: { id: string; role: Role },
+  actor: { id: string; role: Role; tenantId: string },
   targetRole: Role,
   targetId?: string
 ) {
   if (targetId && targetId === actor.id) {
     throw new HttpError(403, 'You cannot change your own account from User Management');
   }
-  if (!(await roleHasPermission(actor.role, permissionForManagingRole(targetRole)))) {
+  if (targetRole === Role.SUPER_ADMIN) {
+    throw new HttpError(403, 'Platform Super Admin accounts cannot be managed from a shop workspace');
+  }
+  if (!(await roleHasPermission(actor.role, permissionForManagingRole(targetRole), actor.tenantId))) {
     throw new HttpError(403, `Forbidden: you cannot manage ${targetRole.replace('_', ' ')} accounts`);
   }
 }
 
-async function assertNotLastSuperAdmin(tx: Prisma.TransactionClient, targetId: string) {
-  const activeSuperAdmins = await tx.user.count({
-    where: { role: Role.SUPER_ADMIN, is_active: true, NOT: { id: targetId } },
+async function assertNotLastTenantAdmin(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  targetId: string
+) {
+  const activeAdmins = await tx.user.count({
+    where: {
+      tenant_id: tenantId,
+      role: Role.ADMIN,
+      is_active: true,
+      NOT: { id: targetId },
+    },
   });
-  if (activeSuperAdmins === 0) {
-    throw new HttpError(409, 'At least one active Super Admin account must remain');
+  if (activeAdmins === 0) {
+    throw new HttpError(409, 'At least one active Shop Admin account must remain');
   }
 }
 
-export async function guardSuperAdminRemoval(targetId: string, targetRole: Role) {
-  if (targetRole !== Role.SUPER_ADMIN) return;
-  await prisma.$transaction((tx) => assertNotLastSuperAdmin(tx, targetId));
+export async function guardTenantAdminRemoval(
+  tenantId: string,
+  targetId: string,
+  targetRole: Role
+) {
+  if (targetRole !== Role.ADMIN) return;
+  await prisma.$transaction((tx) => assertNotLastTenantAdmin(tx, tenantId, targetId));
 }
 
 export async function changeUserRole(
-  actor: { id: string; role: Role },
+  actor: { id: string; role: Role; tenantId: string },
   targetId: string,
   nextRole: Role
 ) {
   const result = await prisma.$transaction(async (tx) => {
-    const target = await tx.user.findUnique({
-      where: { id: targetId },
+    const target = await tx.user.findFirst({
+      where: { id: targetId, tenant_id: actor.tenantId },
       select: { id: true, username: true, role: true },
     });
     if (!target) throw new HttpError(404, 'User account not found');
     await assertCanManageRole(actor, target.role, target.id);
     await assertCanManageRole(actor, nextRole, target.id);
     if (target.role === nextRole) return { target, updated: target, logEntry: null };
-    if (target.role === Role.SUPER_ADMIN) await assertNotLastSuperAdmin(tx, target.id);
+    if (target.role === Role.ADMIN) await assertNotLastTenantAdmin(tx, actor.tenantId, target.id);
 
     const updated = await tx.user.update({
       where: { id: targetId },
-      // Revoke sessions so the new role takes effect immediately
       data: { role: nextRole, token_version: { increment: 1 } },
       select: { id: true, username: true, role: true },
     });
     const logEntry = await tx.activityLog.create({
       data: {
+        tenant_id: actor.tenantId,
         actor_id: actor.id,
         action_type: 'CHANGE_USER_ROLE',
         entity_type: 'USER',
@@ -85,7 +103,7 @@ export async function changeUserRole(
   });
   if (result.logEntry) {
     invalidateAuthUserCache(targetId);
-    emitAuditCreated({
+    emitAuditCreated(actor.tenantId, {
       id: result.logEntry.id,
       actor_id: actor.id,
       action_type: 'CHANGE_USER_ROLE',
@@ -99,6 +117,7 @@ export async function changeUserRole(
 }
 
 export async function logUserAdminAction(
+  tenantId: string,
   actorId: string,
   actionType: string,
   target: { id: string; username: string; role: Role },
@@ -106,6 +125,7 @@ export async function logUserAdminAction(
 ) {
   const logEntry = await prisma.activityLog.create({
     data: {
+      tenant_id: tenantId,
       actor_id: actorId,
       action_type: actionType,
       entity_type: 'USER',
@@ -113,7 +133,7 @@ export async function logUserAdminAction(
       details_json: { username: target.username, role: target.role, ...extra } as Prisma.InputJsonValue,
     },
   });
-  emitAuditCreated({
+  emitAuditCreated(tenantId, {
     id: logEntry.id,
     actor_id: actorId,
     action_type: actionType,

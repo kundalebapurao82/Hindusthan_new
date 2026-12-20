@@ -5,6 +5,8 @@ import { ApiError, apiFetch, resolveAssetUrl } from '../../lib/api';
 import { useBackClose } from '../../hooks/useBackClose';
 import type { CompanyDto, InventoryProductDto } from '../../types/inventory';
 import { CustomSelect } from '../../components/ui/CustomSelect';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { CardGridSkeleton } from '../../components/ui/Skeleton';
 
 export function AdminStockUpdatePage() {
   const queryClient = useQueryClient();
@@ -127,13 +129,13 @@ export function AdminStockUpdatePage() {
 
   return (
     <div className="space-y-4">
-      <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-sm space-y-4">
-        <div>
-          <h2 className="text-lg sm:text-xl font-bold text-navy flex items-center gap-2">
-            <PackageCheck className="w-5 h-5 text-amberB2B" />
-            Update Stock
-          </h2>
-        </div>
+      <PageHeader
+        icon={PackageCheck}
+        title="Update Stock"
+        subtitle="Adjust live pack quantities across garment colors and sizes"
+      />
+
+      <section className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
 
         {bannerSuccess && (
           <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 flex items-center justify-between gap-2">
@@ -196,7 +198,7 @@ export function AdminStockUpdatePage() {
 
         {/* Amazon-Style Compact Cards Grid */}
         {stockProductsQuery.isLoading ? (
-          <div className="py-12 text-center text-sm text-slate-500">Loading stock products...</div>
+          <CardGridSkeleton count={5} colsClass="grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5" />
         ) : gridProducts.length === 0 ? (
           <div className="py-12 text-center space-y-2 border border-dashed border-slate-300 rounded-xl bg-slate-50">
             <Boxes className="w-8 h-8 text-slate-400 mx-auto" />

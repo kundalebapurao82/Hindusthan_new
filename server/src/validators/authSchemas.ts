@@ -27,13 +27,38 @@ export const gstinSchema = z
     (val) =>
       val === '' || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(val),
     {
-      message: 'Enter a valid 15-character GSTIN (e.g., 27ABNPV4430D1ZJ) or leave blank',
+      message: 'Enter a valid 15-character GSTIN (e.g., 27ABCDE1234F1Z5) or leave blank',
     }
   );
 
 export const loginSchema = z.object({
   username: z.string().trim().min(1, 'Username is required'),
   password: z.string().min(1, 'Password is required'),
+});
+
+export const registerShopSchema = z.object({
+  shopName: z.string().trim().min(2, 'Shop / firm name is required').max(150),
+  ownerName: z.string().trim().min(2, 'Owner name is required').max(120),
+  username: z
+    .string()
+    .trim()
+    .min(3, 'Username must be at least 3 characters')
+    .max(60)
+    .regex(/^[a-zA-Z0-9._-]+$/, 'Username can contain letters, numbers, dot, underscore, and hyphen'),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(100, 'Password is too long'),
+  mobile: mobileSchema,
+  state: z.string().trim().min(2, 'State is required').max(80),
+  gstin: gstinSchema.optional(),
+  address: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .or(z.literal(''))
+    .transform((v) => (v ?? '').trim()),
 });
 
 export const partyUpsertSchema = z.object({

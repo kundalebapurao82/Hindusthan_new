@@ -162,11 +162,12 @@ function serializeProduct(
 }
 
 export async function listCompanyProducts(
+  tenantId: string,
   companyId: string,
   requesterRole: Role,
   options: { search?: string } = {}
 ) {
-  const company = await prisma.company.findUnique({ where: { id: companyId } });
+  const company = await prisma.company.findFirst({ where: { id: companyId, tenant_id: tenantId } });
   if (!company) {
     throw new HttpError(404, 'Company not found');
   }
@@ -176,6 +177,7 @@ export async function listCompanyProducts(
 
   const products = await prisma.product.findMany({
     where: {
+      tenant_id: tenantId,
       company_id: companyId,
       ...(q
         ? {
@@ -236,7 +238,7 @@ export async function listCompanyProducts(
   };
 }
 
-export async function createProductRecord(rawBody: unknown, actorId?: string) {
+export async function createProductRecord(tenantId: string, rawBody: unknown, actorId?: string) {
   const parsed = productCreateSchema.parse(rawBody);
   const pricing = resolveProductPricing({
     mrp: parsed.mrp ?? null,
@@ -255,8 +257,8 @@ export async function createProductRecord(rawBody: unknown, actorId?: string) {
 
   const createdProduct = await prisma.$transaction(async (tx) => {
     const [company, category] = await Promise.all([
-      tx.company.findUnique({ where: { id: parsed.company_id } }),
-      tx.category.findUnique({ where: { id: parsed.category_id } }),
+      tx.company.findFirst({ where: { id: parsed.company_id, tenant_id: tenantId } }),
+      tx.category.findFirst({ where: { id: parsed.category_id, tenant_id: tenantId } }),
     ]);
 
     if (!company) {
@@ -277,19 +279,21 @@ export async function createProductRecord(rawBody: unknown, actorId?: string) {
     }
 
     const variantsToCreate: Array<{
+      tenant_id: string;
       color: string;
       size: string;
       stock_packs: number;
     }> = [];
     for (const color of colors) {
       for (const size of selectedSizes) {
-        variantsToCreate.push({ color, size, stock_packs: 0 });
+        variantsToCreate.push({ tenant_id: tenantId, color, size, stock_packs: 0 });
       }
     }
 
     try {
       const created = await tx.product.create({
         data: {
+          tenant_id: tenantId,
           company_id: parsed.company_id,
           category_id: parsed.category_id,
           name: parsed.name,
@@ -317,6 +321,7 @@ export async function createProductRecord(rawBody: unknown, actorId?: string) {
       if (actorId) {
         await tx.activityLog.create({
           data: {
+            tenant_id: tenantId,
             actor_id: actorId,
             action_type: 'CREATE_PRODUCT',
             entity_type: 'PRODUCT',
@@ -346,16 +351,21 @@ export async function createProductRecord(rawBody: unknown, actorId?: string) {
     }
   });
 
-  emitInventoryUpdated();
+  emitInventoryUpdated(tenantId);
   return serializeProduct(createdProduct, Role.ADMIN);
 }
 
-export async function updateProductRecord(productId: string, rawBody: unknown, actorId?: string) {
+export async function updateProductRecord(
+  tenantId: string,
+  productId: string,
+  rawBody: unknown,
+  actorId?: string
+) {
   const parsed = productUpdateSchema.parse(rawBody);
 
   const updatedProduct = await prisma.$transaction(async (tx) => {
-    const existing = await tx.product.findUnique({
-      where: { id: productId },
+    const existing = await tx.product.findFirst({
+      where: { id: productId, tenant_id: tenantId },
       include: {
         category: true,
         variants: true,
@@ -369,18 +379,17 @@ export async function updateProductRecord(productId: string, rawBody: unknown, a
     const category =
       targetCategoryId === existing.category_id
         ? existing.category
-        : await tx.category.findUnique({ where: { id: targetCategoryId } });
+        : await tx.category.findFirst({ where: { id: targetCategoryId, tenant_id: tenantId } });
 
     if (!category) {
       throw new HttpError(404, 'Selected category not found');
     }
 
     if (parsed.company_id && parsed.company_id !== existing.company_id) {
-      const comp = await tx.company.findUnique({ where: { id: parsed.company_id } });
+      const comp = await tx.company.findFirst({ where: { id: parsed.company_id, tenant_id: tenantId } });
       if (!comp) throw new HttpError(404, 'Selected company not found');
     }
 
-    // Update variants cleanly if colors or selected_sizes changed
     if (parsed.colors !== undefined || parsed.selected_sizes !== undefined) {
       const activeVariants = existing.variants.filter((v) => v.is_active);
       const nextColors =
@@ -407,7 +416,7 @@ export async function updateProductRecord(productId: string, rawBody: unknown, a
         existing.variants.map((v) => [`${v.color.toUpperCase()}::${v.size}`, v])
       );
       const desiredKeys = new Set<string>();
-      const toCreate: Array<{ product_id: string; color: string; size: string; stock_packs: number }> = [];
+      const toCreate: Array<{ tenant_id: string; product_id: string; color: string; size: string; stock_packs: number }> = [];
 
       for (const color of nextColors) {
         for (const size of nextSizes) {
@@ -416,6 +425,7 @@ export async function updateProductRecord(productId: string, rawBody: unknown, a
           const match = existingMap.get(key);
           if (!match) {
             toCreate.push({
+              tenant_id: tenantId,
               product_id: productId,
               color,
               size,
@@ -440,8 +450,8 @@ export async function updateProductRecord(productId: string, rawBody: unknown, a
       if (toDelete.length > 0) {
         const delIds = toDelete.map((v) => v.id);
         const [usedOrders, usedPending] = await Promise.all([
-          tx.orderItem.count({ where: { variant_id: { in: delIds } } }),
-          tx.pendingOrderItem.count({ where: { variant_id: { in: delIds } } }),
+          tx.orderItem.count({ where: { tenant_id: tenantId, variant_id: { in: delIds } } }),
+          tx.pendingOrderItem.count({ where: { tenant_id: tenantId, variant_id: { in: delIds } } }),
         ]);
         if (usedOrders > 0 || usedPending > 0) {
           throw new HttpError(
@@ -450,7 +460,7 @@ export async function updateProductRecord(productId: string, rawBody: unknown, a
           );
         }
         await tx.productVariant.deleteMany({
-          where: { id: { in: delIds } },
+          where: { tenant_id: tenantId, id: { in: delIds } },
         });
       }
 
@@ -508,6 +518,7 @@ export async function updateProductRecord(productId: string, rawBody: unknown, a
       if (actorId) {
         await tx.activityLog.create({
           data: {
+            tenant_id: tenantId,
             actor_id: actorId,
             action_type: 'UPDATE_PRODUCT',
             entity_type: 'PRODUCT',
@@ -536,19 +547,19 @@ export async function updateProductRecord(productId: string, rawBody: unknown, a
     }
   });
 
-  emitInventoryUpdated();
+  emitInventoryUpdated(tenantId);
   return serializeProduct(updatedProduct, Role.ADMIN);
 }
 
-export async function deleteProductRecord(productId: string) {
-  const existing = await prisma.product.findUnique({ where: { id: productId } });
+export async function deleteProductRecord(tenantId: string, productId: string) {
+  const existing = await prisma.product.findFirst({ where: { id: productId, tenant_id: tenantId } });
   if (!existing) {
     throw new HttpError(404, 'Product not found');
   }
 
   const [usedOrders, usedPending] = await Promise.all([
-    prisma.orderItem.count({ where: { variant: { product_id: productId } } }),
-    prisma.pendingOrderItem.count({ where: { variant: { product_id: productId } } }),
+    prisma.orderItem.count({ where: { tenant_id: tenantId, variant: { product_id: productId } } }),
+    prisma.pendingOrderItem.count({ where: { tenant_id: tenantId, variant: { product_id: productId } } }),
   ]);
   if (usedOrders > 0 || usedPending > 0) {
     throw new HttpError(
@@ -558,14 +569,15 @@ export async function deleteProductRecord(productId: string) {
   }
 
   await prisma.product.delete({ where: { id: productId } });
-  emitInventoryUpdated();
+  emitInventoryUpdated(tenantId);
 }
 
-export async function listStockProducts(filters: StockProductFilterOptions = {}) {
+export async function listStockProducts(tenantId: string, filters: StockProductFilterOptions = {}) {
   const q = filters.search?.trim();
 
   const products = await prisma.product.findMany({
     where: {
+      tenant_id: tenantId,
       ...(filters.companyId ? { company_id: filters.companyId } : {}),
       ...(filters.categoryId ? { category_id: filters.categoryId } : {}),
       ...(filters.productId ? { id: filters.productId } : {}),
@@ -597,9 +609,9 @@ export async function listStockProducts(filters: StockProductFilterOptions = {})
   return products.map((p) => serializeProduct(p, Role.ADMIN));
 }
 
-export async function getStockProductDetail(productId: string) {
-  const product = await prisma.product.findUnique({
-    where: { id: productId },
+export async function getStockProductDetail(tenantId: string, productId: string) {
+  const product = await prisma.product.findFirst({
+    where: { id: productId, tenant_id: tenantId },
     include: {
       company: { select: { id: true, name: true, image_url: true } },
       category: { select: { id: true, name: true, sizes: true } },
@@ -617,12 +629,17 @@ export async function getStockProductDetail(productId: string) {
   return serializeProduct(product, Role.ADMIN);
 }
 
-export async function updateProductStock(productId: string, rawBody: unknown, actorId: string) {
+export async function updateProductStock(
+  tenantId: string,
+  productId: string,
+  rawBody: unknown,
+  actorId: string
+) {
   const parsed = updateProductStockSchema.parse(rawBody);
 
   const res = await prisma.$transaction(async (tx) => {
-    const product = await tx.product.findUnique({
-      where: { id: productId },
+    const product = await tx.product.findFirst({
+      where: { id: productId, tenant_id: tenantId },
       include: {
         company: { select: { id: true, name: true, image_url: true } },
         category: { select: { id: true, name: true, sizes: true } },
@@ -669,8 +686,8 @@ export async function updateProductStock(productId: string, rawBody: unknown, ac
     );
 
     const [reloaded, logEntry] = await Promise.all([
-      tx.product.findUniqueOrThrow({
-        where: { id: productId },
+      tx.product.findFirstOrThrow({
+        where: { id: productId, tenant_id: tenantId },
         include: {
           company: { select: { id: true, name: true, image_url: true } },
           category: { select: { id: true, name: true, sizes: true } },
@@ -682,6 +699,7 @@ export async function updateProductStock(productId: string, rawBody: unknown, ac
       }),
       tx.activityLog.create({
         data: {
+          tenant_id: tenantId,
           actor_id: actorId,
           action_type: 'UPDATE_STOCK',
           entity_type: 'PRODUCT',
@@ -698,8 +716,8 @@ export async function updateProductStock(productId: string, rawBody: unknown, ac
     return { reloaded, updated_count: targets.size, logEntry };
   });
 
-  emitInventoryUpdated();
-  emitAuditCreated({
+  emitInventoryUpdated(tenantId);
+  emitAuditCreated(tenantId, {
     id: res.logEntry.id,
     actor_id: actorId,
     action_type: 'UPDATE_STOCK',
@@ -715,8 +733,9 @@ export async function updateProductStock(productId: string, rawBody: unknown, ac
   };
 }
 
-export async function listOrderCatalogProducts() {
+export async function listOrderCatalogProducts(tenantId: string) {
   const products = await prisma.product.findMany({
+    where: { tenant_id: tenantId },
     select: {
       id: true,
       company_id: true,

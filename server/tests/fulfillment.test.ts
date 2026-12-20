@@ -90,8 +90,8 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     gstin: '27ABCDE1234F1Z5',
     mobile: '9822012345',
     email: 'patil@example.com',
-    bill_address: 'Main Road, Kolhapur',
-    ship_address: 'Main Road, Kolhapur',
+    bill_address: 'Main Road, Pune',
+    ship_address: 'Main Road, Pune',
     state: 'Maharashtra',
     shop_id_opt: 'SHOP-11',
     is_active: true,
@@ -135,13 +135,14 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
   const auditLogs: Array<Record<string, unknown>> = [];
 
   const shopSettings = {
-    id: 1,
-    firm_name: 'M/S Hindustan-Brassiers',
+    id: 'settings-1',
+    tenant_id: 'tenant-1',
+    firm_name: 'Shree Laxmi Garments',
     logo_url: null,
-    address: 'Gandhinagar, Kolhapur',
+    address: 'Market Yard, Pune',
     state: 'Maharashtra',
-    gstin: '27ABNPV4430D1ZJ',
-    email: 'sales@hindustanbrassiers.in',
+    gstin: '27ABCDE1234F1Z5',
+    email: 'sales@shreelaxmi.example',
     mobile: '9822000001',
     payment_qr_url: null,
     invoice_seq: 401,
@@ -153,11 +154,15 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     userFindUnique: prisma.user.findUnique,
     userFindMany: prisma.user.findMany,
     partyFindUnique: prisma.party.findUnique,
+    partyFindFirst: prisma.party.findFirst,
     partyFindMany: prisma.party.findMany,
+    partyCount: prisma.party.count,
+    productCount: prisma.product.count,
     variantFindMany: prisma.productVariant.findMany,
     variantUpdate: prisma.productVariant.update,
     orderFindMany: prisma.order.findMany,
     orderFindUnique: prisma.order.findUnique,
+    orderFindFirst: prisma.order.findFirst,
     orderCreate: prisma.order.create,
     orderUpdate: prisma.order.update,
     orderCount: prisma.order.count,
@@ -167,6 +172,7 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     orderItemDeleteMany: prisma.orderItem.deleteMany,
     pendingFindMany: prisma.pendingOrderItem.findMany,
     pendingFindUnique: prisma.pendingOrderItem.findUnique,
+    pendingFindFirst: prisma.pendingOrderItem.findFirst,
     pendingCreate: prisma.pendingOrderItem.create,
     pendingCreateMany: prisma.pendingOrderItem.createMany,
     pendingDelete: prisma.pendingOrderItem.delete,
@@ -176,6 +182,7 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     invoiceItemCreateMany: prisma.salesInvoiceItem.createMany,
     paymentCreate: prisma.payment.create,
     salesFindUnique: prisma.salesInvoice.findUnique,
+    salesFindFirst: prisma.salesInvoice.findFirst,
     salesCreate: prisma.salesInvoice.create,
     notifCount: prisma.notification.count,
     notifCreateMany: prisma.notification.createMany,
@@ -187,8 +194,19 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
   };
 
   before(async () => {
+    const tenant = {
+      id: 'tenant-1',
+      slug: 'shree-laxmi',
+      shop_name: 'Shree Laxmi Garments',
+      status: 'ACTIVE',
+      plan: 'FREE_TRIAL',
+      trial_ends_at: null,
+      shop_settings: null,
+    };
     mockUsers.set('admin-1', {
       id: 'admin-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'admin',
       role: Role.ADMIN,
       mobile: null,
@@ -199,6 +217,8 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     });
     mockUsers.set('worker-1', {
       id: 'worker-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'worker01',
       role: Role.WORKER,
       mobile: '9876543210',
@@ -218,8 +238,13 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     (prisma.party as unknown as Record<string, unknown>).findUnique = async (args: {
       where: { id?: string };
     }) => (args.where.id === mockParty.id ? mockParty : null);
+    (prisma.party as unknown as Record<string, unknown>).findFirst = async (args: {
+      where: { id?: string };
+    }) => (args.where?.id === mockParty.id ? mockParty : null);
 
     (prisma.party as unknown as Record<string, unknown>).findMany = async () => [mockParty];
+    (prisma.party as unknown as Record<string, unknown>).count = async () => 1;
+    (prisma.product as unknown as Record<string, unknown>).count = async () => 1;
 
     (prisma.productVariant as unknown as Record<string, unknown>).findMany = async (args: {
       where?: { id?: { in?: string[] } };
@@ -288,10 +313,10 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
       return created;
     };
 
-    (prisma.order as unknown as Record<string, unknown>).findUnique = async (args: {
-      where: { id: string };
+    const findOrderFn = async (args: {
+      where: { id?: string };
     }) => {
-      const ord = mockOrders.find((o) => o.id === args.where.id);
+      const ord = mockOrders.find((o) => o.id === args.where?.id);
       if (!ord) return null;
       const inv = salesInvoices.find((i) => i.order_id === ord.id) ?? null;
       const proc = ord.processed_by ? mockUsers.get(ord.processed_by) ?? null : null;
@@ -313,6 +338,8 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
         sales_invoice: inv,
       };
     };
+    (prisma.order as unknown as Record<string, unknown>).findUnique = findOrderFn;
+    (prisma.order as unknown as Record<string, unknown>).findFirst = findOrderFn;
 
     (prisma.order as unknown as Record<string, unknown>).findMany = async (args: {
       where?: { status?: OrderStatus };
@@ -474,10 +501,10 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
         };
       });
 
-    (prisma.pendingOrderItem as unknown as Record<string, unknown>).findUnique = async (args: {
-      where: { id: string };
+    const findPendingFn = async (args: {
+      where: { id?: string };
     }) => {
-      const p = pendingItems.find((row) => row.id === args.where.id);
+      const p = pendingItems.find((row) => row.id === args.where?.id);
       if (!p) return null;
       const meta = variantMetaById.get(String(p.variant_id))!;
       const ord = mockOrders.find((o) => o.id === p.order_id)!;
@@ -488,6 +515,8 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
         variant: { color: meta.color, size: meta.size, product: { name: meta.product.name } },
       };
     };
+    (prisma.pendingOrderItem as unknown as Record<string, unknown>).findUnique = findPendingFn;
+    (prisma.pendingOrderItem as unknown as Record<string, unknown>).findFirst = findPendingFn;
 
     (prisma.pendingOrderItem as unknown as Record<string, unknown>).delete = async (args: {
       where: { id: string };
@@ -522,6 +551,14 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     (prisma.salesInvoice as unknown as Record<string, unknown>).findUnique = async (args: {
       where: { order_id?: string };
     }) => salesInvoices.find((i) => i.order_id === args.where.order_id) ?? null;
+    (prisma.salesInvoice as unknown as Record<string, unknown>).findFirst = async (args: {
+      where: { order_id?: string; id?: string };
+    }) =>
+      salesInvoices.find(
+        (i) =>
+          (args.where?.order_id && i.order_id === args.where.order_id) ||
+          (args.where?.id && i.id === args.where.id)
+      ) ?? null;
 
     (prisma.salesInvoice as unknown as Record<string, unknown>).create = async (args: {
       data: Record<string, unknown>;
@@ -601,11 +638,15 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     prisma.user.findUnique = orig.userFindUnique;
     prisma.user.findMany = orig.userFindMany;
     prisma.party.findUnique = orig.partyFindUnique;
+    prisma.party.findFirst = orig.partyFindFirst;
     prisma.party.findMany = orig.partyFindMany;
+    prisma.party.count = orig.partyCount;
+    prisma.product.count = orig.productCount;
     prisma.productVariant.findMany = orig.variantFindMany;
     prisma.productVariant.update = orig.variantUpdate;
     prisma.order.findMany = orig.orderFindMany;
     prisma.order.findUnique = orig.orderFindUnique;
+    prisma.order.findFirst = orig.orderFindFirst;
     prisma.order.create = orig.orderCreate;
     prisma.order.update = orig.orderUpdate;
     prisma.order.count = orig.orderCount;
@@ -615,6 +656,7 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     prisma.orderItem.deleteMany = orig.orderItemDeleteMany;
     prisma.pendingOrderItem.findMany = orig.pendingFindMany;
     prisma.pendingOrderItem.findUnique = orig.pendingFindUnique;
+    prisma.pendingOrderItem.findFirst = orig.pendingFindFirst;
     prisma.pendingOrderItem.create = orig.pendingCreate;
     prisma.pendingOrderItem.createMany = orig.pendingCreateMany;
     prisma.pendingOrderItem.delete = orig.pendingDelete;
@@ -624,6 +666,7 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
     prisma.salesInvoiceItem.createMany = orig.invoiceItemCreateMany;
     prisma.payment.create = orig.paymentCreate;
     prisma.salesInvoice.findUnique = orig.salesFindUnique;
+    prisma.salesInvoice.findFirst = orig.salesFindFirst;
     prisma.salesInvoice.create = orig.salesCreate;
     prisma.notification.count = orig.notifCount;
     prisma.notification.createMany = orig.notifCreateMany;
@@ -640,8 +683,8 @@ describe('Module 5: 3-Step Order Lifecycle, Editable Billing, Atomic Stock & Mas
   });
 
   it('runs complete 3-step Create (TO_BILL) -> Editable Bill (BILLED) -> Dispatch (DISPATCHED) flow with Pending queue', async () => {
-    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0 });
-    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0 });
+    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0, tid: 'tenant-1' });
+    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0, tid: 'tenant-1' });
 
     // 1. Create Order (saves as TO_BILL without locking stock)
     const createRes = await fetch(`${baseUrl}/api/orders`, {

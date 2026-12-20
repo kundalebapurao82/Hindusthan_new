@@ -170,12 +170,14 @@ function serializeBucket(b: Bucket) {
   };
 }
 
-async function loadPeriodData(range: ReportRange, filters: ReportFilters) {
+async function loadPeriodData(tenantId: string, range: ReportRange, filters: ReportFilters) {
   const itemFilter: Prisma.SalesInvoiceItemWhereInput = {
+    tenant_id: tenantId,
     ...(filters.productId ? { product_id: filters.productId } : {}),
     ...(filters.categoryId ? { category_id: filters.categoryId } : {}),
   };
   const invoiceWhere: Prisma.SalesInvoiceWhereInput = {
+    tenant_id: tenantId,
     created_at: { gte: range.from, lt: range.to },
     ...(filters.partyId ? { order: { party_id: filters.partyId } } : {}),
   };
@@ -223,6 +225,7 @@ async function loadPeriodData(range: ReportRange, filters: ReportFilters) {
     }),
     prisma.creditNote.findMany({
       where: {
+        tenant_id: tenantId,
         status: CreditNoteStatus.ACTIVE,
         note_date: { gte: range.from, lt: range.to },
         ...(filters.partyId ? { party_id: filters.partyId } : {}),
@@ -287,9 +290,9 @@ async function loadPeriodData(range: ReportRange, filters: ReportFilters) {
   return { invoices, creditNotes };
 }
 
-export async function buildSalesReport(filters: ReportFilters, now: Date = new Date()) {
+export async function buildSalesReport(tenantId: string, filters: ReportFilters, now: Date = new Date()) {
   const range = resolveReportRange(filters, now);
-  const { invoices, creditNotes } = await loadPeriodData(range, filters);
+  const { invoices, creditNotes } = await loadPeriodData(tenantId, range, filters);
   const itemScoped = Boolean(filters.productId || filters.categoryId);
 
   const byProduct = new Map<string, Bucket>();
@@ -426,13 +429,14 @@ export async function buildSalesReport(filters: ReportFilters, now: Date = new D
   if (!itemScoped) {
     const paid = await prisma.payment.aggregate({
       where: {
+        tenant_id: tenantId,
         paid_at: { gte: range.from, lt: range.to },
         ...(filters.partyId ? { party_id: filters.partyId } : {}),
       },
       _sum: { amount: true },
     });
     amountReceived = toRupees(toPaise(paid._sum.amount));
-    const balances = await getInvoiceBalances([...billIds]);
+    const balances = await getInvoiceBalances(tenantId, [...billIds]);
     outstanding = toRupees([...balances.values()].reduce((s, b) => s + toPaise(b.balance), 0));
   }
 
@@ -477,8 +481,8 @@ export async function buildSalesReport(filters: ReportFilters, now: Date = new D
 }
 
 /** Chart series for the Graph Reports page. */
-export async function buildChartData(filters: ReportFilters, now: Date = new Date()) {
-  const report = await buildSalesReport(filters, now);
+export async function buildChartData(tenantId: string, filters: ReportFilters, now: Date = new Date()) {
+  const report = await buildSalesReport(tenantId, filters, now);
   const range = resolveReportRange(filters, now);
 
   // Daily series with every day in range present (zero-filled)
@@ -503,7 +507,7 @@ export async function buildChartData(filters: ReportFilters, now: Date = new Dat
   const end = new Date(range.to.getTime() - 1);
   const endParts = { y: Number(istMonthKey(end).slice(0, 4)), m: Number(istMonthKey(end).slice(5, 7)) - 1 };
   const monthStart = istMidnight(endParts.m >= 11 ? endParts.y : endParts.y - 1, (endParts.m + 1) % 12, 1);
-  const monthly = await monthlySeries(monthStart, range.to, filters);
+  const monthly = await monthlySeries(tenantId, monthStart, range.to, filters);
 
   // Sales growth: month-over-month % change of net sales
   const growth = monthly.map((m, i) => {
@@ -527,7 +531,7 @@ export async function buildChartData(filters: ReportFilters, now: Date = new Dat
   };
 }
 
-async function monthlySeries(from: Date, to: Date, filters: ReportFilters) {
+async function monthlySeries(tenantId: string, from: Date, to: Date, filters: ReportFilters) {
   const months: string[] = [];
   const cursor = istParts(from);
   let y = cursor.y;
@@ -548,7 +552,7 @@ async function monthlySeries(from: Date, to: Date, filters: ReportFilters) {
     fromDate: istDateKey(from),
     toDate: istDateKey(new Date(to.getTime() - 1)),
   };
-  const { invoices, creditNotes } = await loadPeriodData(range, filters);
+  const { invoices, creditNotes } = await loadPeriodData(tenantId, range, filters);
   const itemScoped = Boolean(filters.productId || filters.categoryId);
   const acc = new Map(
     months.map((k) => [k, { sales: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, discount: 0, credit_total: 0, credit_taxable: 0, credit_tax: 0 }])

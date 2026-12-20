@@ -33,12 +33,13 @@ describe('Module 8: E2E Security, Atomic Concurrency & Hardening QA', () => {
   };
 
   const shopSettings = {
-    id: 1,
-    firm_name: 'M/S Hindustan-Brassiers',
+    id: 'settings-1',
+    tenant_id: 'tenant-1',
+    firm_name: 'Shree Laxmi Garments',
     logo_url: null,
-    address: 'Gandhinagar, Kolhapur',
+    address: 'Market Yard, Pune',
     state: 'Maharashtra',
-    gstin: '27ABNPV4430D1ZJ',
+    gstin: '27ABCDE1234F1Z5',
     email: null,
     mobile: null,
     payment_qr_url: null,
@@ -49,13 +50,14 @@ describe('Module 8: E2E Security, Atomic Concurrency & Hardening QA', () => {
 
   const mockParty = {
     id: 'party-1',
+    tenant_id: 'tenant-1',
     firm_name: 'Patil Garments',
     owner_name: 'Rajesh Patil',
     gstin: '27ABCDE1234F1Z5',
     mobile: '9822012345',
     email: 'patil@example.com',
-    bill_address: 'Kolhapur',
-    ship_address: 'Kolhapur',
+    bill_address: 'Pune',
+    ship_address: 'Pune',
     state: 'Maharashtra',
     shop_id_opt: null,
     is_active: true,
@@ -181,8 +183,19 @@ describe('Module 8: E2E Security, Atomic Concurrency & Hardening QA', () => {
   };
 
   before(async () => {
+    const tenant = {
+      id: 'tenant-1',
+      slug: 'shree-laxmi',
+      shop_name: 'Shree Laxmi Garments',
+      status: 'ACTIVE',
+      plan: 'FREE_TRIAL',
+      trial_ends_at: null,
+      shop_settings: null,
+    };
     mockUsers.set('admin-1', {
       id: 'admin-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'admin',
       role: Role.ADMIN,
       mobile: null,
@@ -192,6 +205,8 @@ describe('Module 8: E2E Security, Atomic Concurrency & Hardening QA', () => {
     });
     mockUsers.set('worker-1', {
       id: 'worker-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'worker01',
       role: Role.WORKER,
       mobile: '9876543210',
@@ -206,6 +221,7 @@ describe('Module 8: E2E Security, Atomic Concurrency & Hardening QA', () => {
     (prisma.user as unknown as Record<string, unknown>).findMany = async () =>
       Array.from(mockUsers.values());
     (prisma.party as unknown as Record<string, unknown>).findUnique = async () => mockParty;
+    (prisma.party as unknown as Record<string, unknown>).findFirst = async () => mockParty;
     (prisma.productVariant as unknown as Record<string, unknown>).findMany = async () => [
       { ...sharedVariantMeta, stock_packs: stockState.get('var-shared') ?? 0 },
     ];
@@ -235,12 +251,14 @@ describe('Module 8: E2E Security, Atomic Concurrency & Hardening QA', () => {
       }));
     };
     (prisma.orderItem as unknown as Record<string, unknown>).deleteMany = async () => ({ count: 1 });
-    (prisma.order as unknown as Record<string, unknown>).findUnique = async (args: {
-      where: { id: string };
+    const findOrderFn = async (args: {
+      where: { id?: string };
     }) => {
-      const o = mockOrders.find((x) => x.id === args.where.id);
+      const o = mockOrders.find((x) => x.id === args.where?.id);
       return o ? { ...o, no_of_parcels: null, transport_name: null, bill_draft_json: null } : null;
     };
+    (prisma.order as unknown as Record<string, unknown>).findUnique = findOrderFn;
+    (prisma.order as unknown as Record<string, unknown>).findFirst = findOrderFn;
     (prisma.shopSettings as unknown as Record<string, unknown>).findUnique = async () => shopSettings;
     (prisma.salesInvoiceItem as unknown as Record<string, unknown>).createMany = async (args: {
       data: unknown[];
@@ -262,6 +280,7 @@ describe('Module 8: E2E Security, Atomic Concurrency & Hardening QA', () => {
       return shopSettings;
     };
     (prisma.salesInvoice as unknown as Record<string, unknown>).findUnique = async () => null;
+    (prisma.salesInvoice as unknown as Record<string, unknown>).findFirst = async () => null;
     (prisma.salesInvoice as unknown as Record<string, unknown>).create = async (args: {
       data: Record<string, unknown>;
     }) => ({ id: `inv-${Date.now()}`, ...args.data });
@@ -277,21 +296,33 @@ describe('Module 8: E2E Security, Atomic Concurrency & Hardening QA', () => {
       timestamp: new Date(),
     });
     (prisma.uploadedAsset as unknown as Record<string, unknown>).upsert = async (args: {
-      where: { folder_filename: { folder: string; filename: string } };
+      where: {
+        tenant_id_folder_filename?: { tenant_id: string; folder: string; filename: string };
+        folder_filename?: { folder: string; filename: string };
+      };
       create: { folder: string; filename: string; mime_type: string; bytes: Buffer };
       update: { mime_type: string; bytes: Buffer };
     }) => {
-      const key = `${args.where.folder_filename.folder}/${args.where.folder_filename.filename}`;
+      const wk = args.where.tenant_id_folder_filename ?? args.where.folder_filename!;
+      const key = `${wk.folder}/${wk.filename}`;
       const row = { id: key, ...args.create };
       uploadedAssets.set(key, row);
       return row;
     };
-    (prisma.uploadedAsset as unknown as Record<string, unknown>).findUnique = async (args: {
-      where: { folder_filename: { folder: string; filename: string } };
-    }) =>
-      uploadedAssets.get(
-        `${args.where.folder_filename.folder}/${args.where.folder_filename.filename}`
-      ) ?? null;
+    const findAssetFn = async (args: {
+      where: {
+        folder?: string;
+        filename?: string;
+        tenant_id_folder_filename?: { folder: string; filename: string };
+        folder_filename?: { folder: string; filename: string };
+      };
+    }) => {
+      const folder = args.where?.folder ?? args.where?.tenant_id_folder_filename?.folder ?? args.where?.folder_filename?.folder;
+      const filename = args.where?.filename ?? args.where?.tenant_id_folder_filename?.filename ?? args.where?.folder_filename?.filename;
+      return uploadedAssets.get(`${folder}/${filename}`) ?? null;
+    };
+    (prisma.uploadedAsset as unknown as Record<string, unknown>).findUnique = findAssetFn;
+    (prisma.uploadedAsset as unknown as Record<string, unknown>).findFirst = findAssetFn;
     (prisma.uploadedAsset as unknown as Record<string, unknown>).deleteMany = async (args: {
       where: { folder: string; filename: string };
     }) => {
@@ -383,8 +414,8 @@ describe('Module 8: E2E Security, Atomic Concurrency & Hardening QA', () => {
   });
 
   it('serializes double-Bill race cleanly with 200/409 and prevents negative stock', async () => {
-    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0 });
-    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0 });
+    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0, tid: 'tenant-1' });
+    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0, tid: 'tenant-1' });
 
     const [b1, b2] = await Promise.all([
       fetch(`${baseUrl}/api/orders/ord-race-bill/bill`, {

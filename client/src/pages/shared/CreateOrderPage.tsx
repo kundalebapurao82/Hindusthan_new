@@ -18,6 +18,8 @@ import { isAdminLike } from '../../lib/constants';
 import { useAuthStore } from '../../stores/authStore';
 import { useBackClose } from '../../hooks/useBackClose';
 import { CustomSelect } from '../../components/ui/CustomSelect';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { CardGridSkeleton } from '../../components/ui/Skeleton';
 import { ImageGalleryModal } from '../../components/ImageGalleryModal';
 import type { PartyDto } from '../../types/auth';
 
@@ -63,7 +65,9 @@ interface DraftLine {
 export function CreateOrderPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const role = useAuthStore((s) => s.user?.role) ?? 'WORKER';
+  const user = useAuthStore((s) => s.user);
+  const role = user?.role ?? 'WORKER';
+  const sellerState = user?.shop_settings?.state?.trim() || 'Maharashtra';
   const basePath = isAdminLike(role) ? '/admin' : '/worker';
 
   const [selectedPartyId, setSelectedPartyId] = useState('');
@@ -221,19 +225,17 @@ export function CreateOrderPage() {
 
   return (
     <div className="space-y-4">
-      {/* Step 1: Select Party & Order Type */}
-      <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base sm:text-lg font-bold text-navy flex items-center gap-2">
-            <FilePlus2 className="w-5 h-5 text-amberB2B" />
-            Create Order (Ready to Bill)
-          </h2>
-          <div className="inline-flex bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs font-bold">
+      <PageHeader
+        icon={FilePlus2}
+        title="Create Order"
+        subtitle="Select a party and pack quantities to send an order to billing"
+        actions={
+          <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-bold">
             <button
               type="button"
               onClick={() => setOrderType('FRESH')}
-              className={`px-3 py-1 rounded-md transition-colors cursor-pointer ${
-                orderType === 'FRESH' ? 'bg-navy text-white' : 'text-slate-600'
+              className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                orderType === 'FRESH' ? 'bg-[#1E3A5F] text-white shadow-xs' : 'text-slate-600'
               }`}
             >
               Fresh Order
@@ -241,18 +243,21 @@ export function CreateOrderPage() {
             <button
               type="button"
               onClick={() => setOrderType('ADDITIONAL')}
-              className={`px-3 py-1 rounded-md transition-colors cursor-pointer ${
-                orderType === 'ADDITIONAL' ? 'bg-navy text-white' : 'text-slate-600'
+              className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                orderType === 'ADDITIONAL' ? 'bg-[#1E3A5F] text-white shadow-xs' : 'text-slate-600'
               }`}
             >
               Additional
             </button>
           </div>
-        </div>
+        }
+      />
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+      {/* Step 1: Select Party */}
+      <section className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-end">
           <div className="lg:col-span-6">
-            <label className="block text-xs font-bold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
               Select Party (Retailer) *
             </label>
             <CustomSelect
@@ -268,20 +273,45 @@ export function CreateOrderPage() {
             />
           </div>
 
-          {selectedParty && (
-            <div className="lg:col-span-6 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 flex items-start gap-2">
-              <Building2 className="w-4 h-4 text-amberB2B shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <div className="font-bold text-navy truncate">
-                  {selectedParty.firm_name} • {selectedParty.owner_name}
-                </div>
-                <div className="truncate">
-                  {selectedParty.mobile} • {selectedParty.state} • GSTIN:{' '}
-                  <span className="font-mono">{selectedParty.gstin || 'Unregistered'}</span>
-                </div>
+          <div className="lg:col-span-6">
+            {selectedParty ? (
+              (() => {
+                const isLocal =
+                  selectedParty.state.trim().toLowerCase() === sellerState.toLowerCase();
+                return (
+                  <div className="bg-indigo-50/50 border border-indigo-200/80 rounded-xl px-3.5 py-2.5 text-xs text-slate-700 flex items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Building2 className="w-4 h-4 text-[#C2410C] shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">
+                          {selectedParty.firm_name} • {selectedParty.owner_name}
+                        </div>
+                        <div className="truncate text-slate-600 mt-0.5">
+                          {selectedParty.mobile} • {selectedParty.state} •{' '}
+                          <span className="font-mono">
+                            {selectedParty.gstin || 'Unregistered (B2C)'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
+                        isLocal
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-indigo-50 text-[#1E3A5F] border-indigo-200'
+                      }`}
+                    >
+                      {isLocal ? 'CGST + SGST' : 'IGST'}
+                    </span>
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-500">
+                Choose a party to auto-detect GSTIN, place of supply, and CGST+SGST vs IGST tax mode.
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </section>
 
@@ -358,9 +388,7 @@ export function CreateOrderPage() {
           </div>
 
           {catalogQuery.isLoading ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
-              Loading product catalog...
-            </div>
+            <CardGridSkeleton count={8} colsClass="grid-cols-2 sm:grid-cols-3 xl:grid-cols-4" />
           ) : filteredProducts.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
               No active products match your filters.

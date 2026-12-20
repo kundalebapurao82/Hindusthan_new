@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Activity, ExternalLink } from 'lucide-react';
 import { OrderDetailModal } from '../../components/OrderDetailModal';
 import { CustomSelect } from '../../components/ui/CustomSelect';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { TableRowsSkeleton } from '../../components/ui/Skeleton';
 import { apiFetch } from '../../lib/api';
 import { formatIstDateTime } from '../../utils/orderStatus';
 
@@ -286,17 +288,16 @@ export function AdminAuditLogsPage() {
   const logs = data?.logs ?? [];
 
   return (
-    <>
-      <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-navy flex items-center gap-2">
-              <Activity className="w-5 h-5 text-amberB2B" />
-              Audit Logs
-            </h2>
-          </div>
+    <div className="space-y-4">
+      <PageHeader
+        icon={Activity}
+        title="Audit Logs"
+        subtitle="Track orders, billing, stock updates, parties, and staff account changes"
+      />
 
-          <div className="w-full sm:w-56">
+      <section className="bg-white border border-slate-200/80 rounded-2xl shadow-xs p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="w-full sm:w-64">
             <CustomSelect
               ariaLabel="Filter audit actions"
               label="Filter Actions"
@@ -322,7 +323,7 @@ export function AdminAuditLogsPage() {
         </div>
 
         {isLoading ? (
-          <div className="py-8 text-center text-sm text-slate-500">Loading audit logs...</div>
+          <TableRowsSkeleton rows={7} cols={4} />
         ) : logs.length === 0 ? (
           <div className="py-10 text-center text-sm text-slate-500">
             No activity recorded yet.
@@ -446,6 +447,6 @@ export function AdminAuditLogsPage() {
         viewerRole="ADMIN"
         onClose={() => setSelectedOrderId(null)}
       />
-    </>
+    </div>
   );
 }

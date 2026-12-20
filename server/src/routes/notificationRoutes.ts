@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireAuth, requireProfileCompleted } from '../middleware/auth';
+import { requireAuth, requireProfileCompleted, requireTenant } from '../middleware/auth';
 import {
   listUserNotifications,
   markAllNotificationsRead,
@@ -16,11 +16,11 @@ const markSeenSchema = z.object({
 
 export const notificationRouter = Router();
 
-notificationRouter.use(requireAuth, requireProfileCompleted);
+notificationRouter.use(requireAuth, requireTenant, requireProfileCompleted);
 
 notificationRouter.get('/', async (req, res, next) => {
   try {
-    const result = await listUserNotifications(req.authUser!.id);
+    const result = await listUserNotifications(req.tenantId!, req.authUser!.id);
     res.json(result);
   } catch (err) {
     next(err);
@@ -29,7 +29,7 @@ notificationRouter.get('/', async (req, res, next) => {
 
 notificationRouter.patch('/:id/read', async (req, res, next) => {
   try {
-    const result = await markNotificationRead(req.authUser!.id, String(req.params.id));
+    const result = await markNotificationRead(req.tenantId!, req.authUser!.id, String(req.params.id));
     res.json(result);
   } catch (err) {
     next(err);
@@ -38,7 +38,7 @@ notificationRouter.patch('/:id/read', async (req, res, next) => {
 
 notificationRouter.post('/read-all', async (req, res, next) => {
   try {
-    const result = await markAllNotificationsRead(req.authUser!.id);
+    const result = await markAllNotificationsRead(req.tenantId!, req.authUser!.id);
     res.json(result);
   } catch (err) {
     next(err);
@@ -48,7 +48,7 @@ notificationRouter.post('/read-all', async (req, res, next) => {
 notificationRouter.post('/seen', async (req, res, next) => {
   try {
     const parsed = markSeenSchema.parse(req.body ?? {});
-    const result = await markNotificationsSeenByContext(req.authUser!.id, {
+    const result = await markNotificationsSeenByContext(req.tenantId!, req.authUser!.id, {
       orderId: parsed.order_id,
       orderIds: parsed.order_ids,
       types: parsed.types,

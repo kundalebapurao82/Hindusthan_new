@@ -1,13 +1,13 @@
 import { Role } from '@prisma/client';
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
-import { requireAuth, requireProfileCompleted, requirePermission, requireRole } from '../middleware/auth';
+import { requireAuth, requireProfileCompleted, requirePermission, requireRole, requireTenant } from '../middleware/auth';
 import { buildChartData, buildSalesReport, salesReportToCsv, type ReportFilters } from '../services/reportService';
 import { generateSalesReportPdf } from '../services/reportPdfService';
 
 export const reportRouter = Router();
 
-reportRouter.use(requireAuth, requireProfileCompleted, requireRole(Role.ADMIN, Role.WORKER));
+reportRouter.use(requireAuth, requireTenant, requireProfileCompleted, requireRole(Role.ADMIN, Role.WORKER));
 
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 const filtersFrom = (query: Record<string, unknown>): ReportFilters => ({
@@ -21,7 +21,7 @@ const filtersFrom = (query: Record<string, unknown>): ReportFilters => ({
 
 reportRouter.get('/sales', requirePermission('reports.sales'), async (req, res, next) => {
   try {
-    res.json(await buildSalesReport(filtersFrom(req.query)));
+    res.json(await buildSalesReport(req.tenantId!, filtersFrom(req.query)));
   } catch (err) {
     next(err);
   }
@@ -29,12 +29,15 @@ reportRouter.get('/sales', requirePermission('reports.sales'), async (req, res, 
 
 reportRouter.get('/sales/export', requirePermission('reports.sales'), async (req, res, next) => {
   try {
-    const report = await buildSalesReport(filtersFrom(req.query));
+    const report = await buildSalesReport(req.tenantId!, filtersFrom(req.query));
     const base = `Sales-Report_${report.range.from}_to_${report.range.to}`;
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (req.query.format === 'pdf') {
-      const settings = await prisma.shopSettings.findUnique({ where: { id: 1 }, select: { firm_name: true } });
+      const settings = await prisma.shopSettings.findUnique({
+        where: { tenant_id: req.tenantId! },
+        select: { firm_name: true },
+      });
       const pdf = await generateSalesReportPdf(report, settings?.firm_name ?? 'Sales Report');
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="${base}.pdf"`);
@@ -51,22 +54,29 @@ reportRouter.get('/sales/export', requirePermission('reports.sales'), async (req
 
 reportRouter.get('/charts', requirePermission('reports.graphs'), async (req, res, next) => {
   try {
-    res.json(await buildChartData(filtersFrom(req.query)));
+    res.json(await buildChartData(req.tenantId!, filtersFrom(req.query)));
   } catch (err) {
     next(err);
   }
 });
 
 // Filter options (products, categories, parties) for report screens
-reportRouter.get('/filters', requirePermission('reports.sales', 'reports.graphs'), async (_req, res, next) => {
+reportRouter.get('/filters', requirePermission('reports.sales', 'reports.graphs'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const [products, categories, parties] = await Promise.all([
       prisma.product.findMany({
+        where: { tenant_id: tenantId },
         select: { id: true, name: true, company: { select: { name: true } } },
         orderBy: { name: 'asc' },
       }),
-      prisma.category.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+      prisma.category.findMany({
+        where: { tenant_id: tenantId },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
       prisma.party.findMany({
+        where: { tenant_id: tenantId },
         select: { id: true, firm_name: true, is_active: true },
         orderBy: { firm_name: 'asc' },
       }),

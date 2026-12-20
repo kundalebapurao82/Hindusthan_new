@@ -1,10 +1,10 @@
-import { Role } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 
 /**
- * Permission catalogue. Defaults per role live here; Super Admin can override
- * them for ADMIN and WORKER through the `role_permissions` table without code changes.
- * Retailers are Parties (customer records), not logins, so they have no role here.
+ * Permission catalogue. Defaults per role live here; overrides live per-tenant in `role_permissions`.
+ * In multi-tenant SaaS mode, `ADMIN` is the wholesaler shop owner (full shop permissions),
+ * `WORKER` is shop staff, and `SUPER_ADMIN` (tenant_id = null) is reserved for the platform owner.
  */
 export const PERMISSIONS = {
   'products.manage': 'Create, edit and delete companies, categories and products',
@@ -21,7 +21,7 @@ export const PERMISSIONS = {
   'payments.view': 'View payments and outstanding balances',
   'parties.manage': 'Create, edit and deactivate parties (customer master)',
   'workers.manage': 'Create, deactivate and reset worker accounts',
-  'admins.manage': 'Create and manage Admin and Super Admin accounts',
+  'admins.manage': 'Create and manage shop Admin accounts',
   'reports.sales': 'View and export sales reports',
   'reports.graphs': 'View graph reports',
   'accounting.export': 'Access Accounting & GST Reports and download accounting exports',
@@ -37,14 +37,7 @@ export const PERMISSIONS = {
 export type Permission = keyof typeof PERMISSIONS;
 export const ALL_PERMISSIONS = Object.keys(PERMISSIONS) as Permission[];
 
-/** Only Super Admin can ever hold these; they can never be granted to another role. */
-export const SUPER_ADMIN_ONLY: ReadonlySet<Permission> = new Set<Permission>([
-  'admins.manage',
-]);
-
-const ADMIN_DEFAULTS: Permission[] = ALL_PERMISSIONS.filter(
-  (p) => !SUPER_ADMIN_ONLY.has(p) && p !== 'settings.gst' && p !== 'credit_notes.cancel'
-);
+const ADMIN_DEFAULTS: Permission[] = [...ALL_PERMISSIONS];
 
 const WORKER_DEFAULTS: Permission[] = [
   'inventory.view',
@@ -54,7 +47,6 @@ const WORKER_DEFAULTS: Permission[] = [
   'billing.finalize',
   'invoices.view',
   'invoices.delete_after_save_as',
-  // Workers keep Sales Overview access by default
   'reports.sales',
 ];
 
@@ -69,61 +61,94 @@ export function isStaffRole(role: Role | string): boolean {
 }
 
 export function isAdminLike(role: Role | string): boolean {
-  return role === Role.SUPER_ADMIN || role === Role.ADMIN;
+  return role === Role.ADMIN || role === Role.SUPER_ADMIN;
 }
 
-// ---- Override cache (role_permissions), refreshed every 60s or on change ----
 const CACHE_TTL_MS = 60_000;
-let cache: { loadedAt: number; overrides: Map<string, boolean> } | null = null;
-let inflight: Promise<Map<string, boolean>> | null = null;
+const cacheByTenant = new Map<string, { loadedAt: number; overrides: Map<string, boolean> }>();
+const inflightByTenant = new Map<string, Promise<Map<string, boolean>>>();
 
 const keyOf = (role: Role, permission: string) => `${role}::${permission}`;
 
-async function loadOverrides(): Promise<Map<string, boolean>> {
-  if (cache && Date.now() - cache.loadedAt < CACHE_TTL_MS) return cache.overrides;
-  if (inflight) return inflight;
-  inflight = (async () => {
+async function loadOverrides(tenantId?: string | null): Promise<Map<string, boolean>> {
+  if (!tenantId) return new Map();
+  const cached = cacheByTenant.get(tenantId);
+  if (cached && Date.now() - cached.loadedAt < CACHE_TTL_MS) return cached.overrides;
+
+  const existing = inflightByTenant.get(tenantId);
+  if (existing) return existing;
+
+  const promise = (async () => {
     try {
-      const rows = await prisma.rolePermission.findMany();
+      const rows = await prisma.rolePermission.findMany({
+        where: { tenant_id: tenantId },
+      });
       const overrides = new Map<string, boolean>();
-      for (const row of rows) overrides.set(keyOf(row.role, row.permission), row.allowed);
-      cache = { loadedAt: Date.now(), overrides };
+      for (const row of rows) {
+        overrides.set(keyOf(row.role, row.permission), row.allowed);
+      }
+      cacheByTenant.set(tenantId, { loadedAt: Date.now(), overrides });
       return overrides;
-    } catch (err) {
-      // If overrides cannot be read, fall back to the shipped defaults (never wider than defaults).
-      // Cache the fallback briefly so a database outage does not add a failing query per request.
-      console.error(
-        'Unable to load role permission overrides, using shipped defaults:',
-        err instanceof Error ? err.message.split('\n')[0] : err
-      );
+    } catch {
       const overrides = new Map<string, boolean>();
-      cache = { loadedAt: Date.now() - CACHE_TTL_MS + 5_000, overrides };
+      cacheByTenant.set(tenantId, { loadedAt: Date.now() - CACHE_TTL_MS + 5_000, overrides });
       return overrides;
     } finally {
-      inflight = null;
+      inflightByTenant.delete(tenantId);
     }
   })();
-  return inflight;
+
+  inflightByTenant.set(tenantId, promise);
+  return promise;
 }
 
-export function invalidatePermissionCache(): void {
-  cache = null;
+export function invalidatePermissionCache(tenantId?: string): void {
+  if (tenantId) cacheByTenant.delete(tenantId);
+  else cacheByTenant.clear();
 }
 
 function resolve(role: Role, permission: Permission, overrides: Map<string, boolean>): boolean {
   if (role === Role.SUPER_ADMIN) return true;
-  if (SUPER_ADMIN_ONLY.has(permission)) return false;
   const override = overrides.get(keyOf(role, permission));
   if (override !== undefined) return override;
   return DEFAULT_ROLE_PERMISSIONS[role].has(permission);
 }
 
-export async function roleHasPermission(role: Role, permission: Permission): Promise<boolean> {
+export async function roleHasPermission(
+  role: Role,
+  permission: Permission,
+  tenantId?: string | null
+): Promise<boolean> {
   if (role === Role.SUPER_ADMIN) return true;
-  return resolve(role, permission, await loadOverrides());
+  return resolve(role, permission, await loadOverrides(tenantId));
 }
 
-export async function getRolePermissions(role: Role): Promise<Permission[]> {
-  const overrides = role === Role.SUPER_ADMIN ? new Map() : await loadOverrides();
+export async function getRolePermissions(
+  role: Role,
+  tenantId?: string | null
+): Promise<Permission[]> {
+  if (role === Role.SUPER_ADMIN) return ALL_PERMISSIONS;
+  const overrides = await loadOverrides(tenantId);
   return ALL_PERMISSIONS.filter((p) => resolve(role, p, overrides));
+}
+
+export async function seedTenantDefaultPermissions(
+  tx: Prisma.TransactionClient,
+  tenantId: string
+): Promise<void> {
+  const rows: Prisma.RolePermissionCreateManyInput[] = [];
+  for (const role of [Role.ADMIN, Role.WORKER] as const) {
+    for (const permission of DEFAULT_ROLE_PERMISSIONS[role]) {
+      rows.push({
+        tenant_id: tenantId,
+        role,
+        permission,
+        allowed: true,
+      });
+    }
+  }
+  await tx.rolePermission.createMany({
+    data: rows,
+    skipDuplicates: true,
+  });
 }

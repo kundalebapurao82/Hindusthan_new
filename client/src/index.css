@@ -3,6 +3,19 @@
 @tailwind utilities;
 
 :root {
-  --color-navy: #1B2A4A;
-  --color-amber: #B45309;
+  --color-navy: #1E3A5F;
+  --color-amber: #C2410C;
+  --color-canvas: #F8F9FB;
+}
+
+@layer base {
+  body {
+    background-color: #F8F9FB;
+    color: #0f172a;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  }
 }

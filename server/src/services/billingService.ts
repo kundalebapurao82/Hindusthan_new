@@ -137,6 +137,7 @@ export interface PreloadedBillContext {
 }
 
 export async function loadBillContext(
+  tenantId: string,
   db: Db,
   orderId: string,
   extraVariantIds: string[] = [],
@@ -147,8 +148,8 @@ export async function loadBillContext(
   const [fetchedOrder, fetchedSettings, orderItems, prefetchedExtras] = await Promise.all([
     preloaded?.order
       ? Promise.resolve(null)
-      : db.order.findUnique({
-          where: { id: orderId },
+      : db.order.findFirst({
+          where: { id: orderId, tenant_id: tenantId },
           select: {
             id: true,
             order_number: true,
@@ -162,15 +163,15 @@ export async function loadBillContext(
         }),
     preloaded?.settings !== undefined
       ? Promise.resolve(null)
-      : db.shopSettings.findUnique({ where: { id: 1 } }),
+      : db.shopSettings.findUnique({ where: { tenant_id: tenantId } }),
     db.orderItem.findMany({
-      where: { order_id: orderId },
+      where: { order_id: orderId, tenant_id: tenantId },
       include: { variant: { include: variantInclude } },
       orderBy: { created_at: 'asc' },
     }),
     uniqueRequestedExtra.length > 0
       ? db.productVariant.findMany({
-          where: { id: { in: uniqueRequestedExtra } },
+          where: { id: { in: uniqueRequestedExtra }, tenant_id: tenantId },
           include: variantInclude,
         })
       : Promise.resolve([] as VariantWithProduct[]),
@@ -184,7 +185,7 @@ export async function loadBillContext(
   const party =
     preloaded?.party ??
     embeddedParty ??
-    (await db.party.findUnique({ where: { id: order.party_id } }));
+    (await db.party.findFirst({ where: { id: order.party_id, tenant_id: tenantId } }));
   if (!party) throw new HttpError(400, 'Party record is missing for this order');
 
   const savedDraftParse = order.bill_draft_json
@@ -201,7 +202,7 @@ export async function loadBillContext(
   const savedExtraVariants =
     uniqueMissingExtraIds.length > 0
       ? await db.productVariant.findMany({
-          where: { id: { in: uniqueMissingExtraIds } },
+          where: { id: { in: uniqueMissingExtraIds }, tenant_id: tenantId },
           include: variantInclude,
         })
       : [];
@@ -455,8 +456,15 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
-export async function assertCanEditCustomer(role: Role, evaluation: BillEvaluation) {
-  if (evaluation.customer_edited && !(await roleHasPermission(role, 'billing.edit_customer'))) {
+export async function assertCanEditCustomer(
+  tenantId: string,
+  role: Role,
+  evaluation: BillEvaluation
+) {
+  if (
+    evaluation.customer_edited &&
+    !(await roleHasPermission(role, 'billing.edit_customer', tenantId))
+  ) {
     throw new HttpError(
       403,
       'You do not have permission to change buyer details or place of supply on a bill'
@@ -527,26 +535,26 @@ export function workspaceFromContext(ctx: BillContext) {
   return serializeBillWorkspace(ctx, evaluation);
 }
 
-export async function getBillWorkspace(orderId: string) {
-  const ctx = await loadBillContext(prisma, orderId);
+export async function getBillWorkspace(tenantId: string, orderId: string) {
+  const ctx = await loadBillContext(tenantId, prisma, orderId);
   return workspaceFromContext(ctx);
 }
 
-export async function previewBill(orderId: string, rawDraft: unknown) {
-  const ctx = await loadBillContext(prisma, orderId, draftVariantIds(rawDraft));
+export async function previewBill(tenantId: string, orderId: string, rawDraft: unknown) {
+  const ctx = await loadBillContext(tenantId, prisma, orderId, draftVariantIds(rawDraft));
   assertBillableOrder(ctx);
   return serializeEvaluation(evaluateBillDraft(ctx, rawDraft));
 }
 
 /** Product details for a row added while billing (so the editor can show name, stock and rate). */
-export async function getBillableVariant(orderId: string, variantId: string) {
+export async function getBillableVariant(tenantId: string, orderId: string, variantId: string) {
   const [order, variants] = await Promise.all([
-    prisma.order.findUnique({
-      where: { id: orderId },
+    prisma.order.findFirst({
+      where: { id: orderId, tenant_id: tenantId },
       select: { id: true, order_number: true, status: true },
     }),
     prisma.productVariant.findMany({
-      where: { id: { in: [variantId] } },
+      where: { id: { in: [variantId] }, tenant_id: tenantId },
       include: variantInclude,
     }),
   ]);
@@ -562,11 +570,17 @@ export async function getBillableVariant(orderId: string, variantId: string) {
   return contextItemFromVariant(variant, null);
 }
 
-export async function saveBillDraft(orderId: string, rawDraft: unknown, actorId: string, actorRole: Role) {
-  const ctx = await loadBillContext(prisma, orderId, draftVariantIds(rawDraft));
+export async function saveBillDraft(
+  tenantId: string,
+  orderId: string,
+  rawDraft: unknown,
+  actorId: string,
+  actorRole: Role
+) {
+  const ctx = await loadBillContext(tenantId, prisma, orderId, draftVariantIds(rawDraft));
   assertBillableOrder(ctx);
   const evaluation = evaluateBillDraft(ctx, rawDraft);
-  await assertCanEditCustomer(actorRole, evaluation);
+  await assertCanEditCustomer(tenantId, actorRole, evaluation);
   await Promise.all([
     prisma.order.update({
       where: { id: orderId },
@@ -574,6 +588,7 @@ export async function saveBillDraft(orderId: string, rawDraft: unknown, actorId:
     }),
     prisma.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: actorId,
         action_type: 'SAVE_BILL_DRAFT',
         entity_type: 'ORDER',
@@ -588,9 +603,9 @@ export async function saveBillDraft(orderId: string, rawDraft: unknown, actorId:
   return serializeEvaluation(evaluation);
 }
 
-export async function discardBillDraft(orderId: string) {
-  const ctx = await loadBillContext(prisma, orderId);
+export async function discardBillDraft(tenantId: string, orderId: string) {
+  const ctx = await loadBillContext(tenantId, prisma, orderId);
   assertBillableOrder(ctx);
   await prisma.order.update({ where: { id: orderId }, data: { bill_draft_json: Prisma.DbNull } });
-  return getBillWorkspace(orderId);
+  return getBillWorkspace(tenantId, orderId);
 }

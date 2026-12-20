@@ -24,8 +24,9 @@ function normalizeSizes(rawSizes: string[]): string[] {
   return sortSizeLabels(result);
 }
 
-export async function listCategories() {
+export async function listCategories(tenantId: string) {
   const categories = await prisma.category.findMany({
+    where: { tenant_id: tenantId },
     include: {
       _count: {
         select: { products: true },
@@ -44,10 +45,12 @@ export async function listCategories() {
   }));
 }
 
-export async function listCategoriesWithProducts() {
+export async function listCategoriesWithProducts(tenantId: string) {
   const categories = await prisma.category.findMany({
+    where: { tenant_id: tenantId },
     include: {
       products: {
+        where: { tenant_id: tenantId },
         include: {
           company: {
             select: {
@@ -136,12 +139,13 @@ export async function listCategoriesWithProducts() {
   });
 }
 
-export async function createCategoryRecord(rawBody: unknown) {
+export async function createCategoryRecord(tenantId: string, rawBody: unknown) {
   const parsed = categoryCreateSchema.parse(rawBody);
   const sizes = normalizeSizes(parsed.sizes);
 
   const duplicate = await prisma.category.findFirst({
     where: {
+      tenant_id: tenantId,
       name: { equals: parsed.name, mode: 'insensitive' },
     },
     select: { id: true },
@@ -153,6 +157,7 @@ export async function createCategoryRecord(rawBody: unknown) {
   try {
     const created = await prisma.category.create({
       data: {
+        tenant_id: tenantId,
         name: parsed.name,
         sizes,
       },
@@ -160,8 +165,8 @@ export async function createCategoryRecord(rawBody: unknown) {
         _count: { select: { products: true } },
       },
     });
-    emitInventoryUpdated();
-    emitCatalogUpdated();
+    emitInventoryUpdated(tenantId);
+    emitCatalogUpdated(tenantId);
     return {
       id: created.id,
       name: created.name,
@@ -179,6 +184,7 @@ export async function createCategoryRecord(rawBody: unknown) {
 }
 
 export async function updateCategoryRecord(
+  tenantId: string,
   categoryId: string,
   rawBody: unknown,
   actorId?: string
@@ -189,8 +195,8 @@ export async function updateCategoryRecord(
   let result;
   try {
     result = await prisma.$transaction(async (tx) => {
-      const existing = await tx.category.findUnique({
-        where: { id: categoryId },
+      const existing = await tx.category.findFirst({
+        where: { id: categoryId, tenant_id: tenantId },
       });
       if (!existing) {
         throw new HttpError(404, 'Category not found');
@@ -201,6 +207,7 @@ export async function updateCategoryRecord(
 
       const conflict = await tx.category.findFirst({
         where: {
+          tenant_id: tenantId,
           id: { not: categoryId },
           name: { equals: nextName, mode: 'insensitive' },
         },
@@ -229,7 +236,8 @@ export async function updateCategoryRecord(
       if (removedSizes.length > 0) {
         const affectedVariants = await tx.productVariant.findMany({
           where: {
-            product: { category_id: categoryId },
+            tenant_id: tenantId,
+            product: { category_id: categoryId, tenant_id: tenantId },
             size: { in: removedSizes },
           },
           select: { id: true },
@@ -239,12 +247,12 @@ export async function updateCategoryRecord(
         if (affectedIds.length > 0) {
           const [orderRefs, pendingRefs] = await Promise.all([
             tx.orderItem.findMany({
-              where: { variant_id: { in: affectedIds } },
+              where: { tenant_id: tenantId, variant_id: { in: affectedIds } },
               select: { variant_id: true },
               distinct: ['variant_id'],
             }),
             tx.pendingOrderItem.findMany({
-              where: { variant_id: { in: affectedIds } },
+              where: { tenant_id: tenantId, variant_id: { in: affectedIds } },
               select: { variant_id: true },
               distinct: ['variant_id'],
             }),
@@ -260,7 +268,7 @@ export async function updateCategoryRecord(
 
           if (toDeactivate.length > 0) {
             await tx.productVariant.updateMany({
-              where: { id: { in: toDeactivate } },
+              where: { id: { in: toDeactivate }, tenant_id: tenantId },
               data: { is_active: false },
             });
             deactivatedVariants = toDeactivate.length;
@@ -268,7 +276,7 @@ export async function updateCategoryRecord(
 
           if (toDelete.length > 0) {
             await tx.productVariant.deleteMany({
-              where: { id: { in: toDelete } },
+              where: { id: { in: toDelete }, tenant_id: tenantId },
             });
             deletedVariants = toDelete.length;
           }
@@ -278,6 +286,7 @@ export async function updateCategoryRecord(
       if (actorId) {
         await tx.activityLog.create({
           data: {
+            tenant_id: tenantId,
             actor_id: actorId,
             action_type: 'UPDATE_CATEGORY',
             entity_type: 'CATEGORY',
@@ -315,7 +324,7 @@ export async function updateCategoryRecord(
     throw err;
   }
 
-  emitInventoryUpdated();
-  emitCatalogUpdated();
+  emitInventoryUpdated(tenantId);
+  emitCatalogUpdated(tenantId);
   return result.category;
 }

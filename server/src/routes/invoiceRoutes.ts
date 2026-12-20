@@ -4,7 +4,7 @@ import { generateTaxInvoiceXlsx } from '../services/invoiceExcelService';
 import { OrderStatus, Prisma, Role } from '@prisma/client';
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
-import { requireAuth, requireProfileCompleted, requirePermission, requireRole } from '../middleware/auth';
+import { requireAuth, requireProfileCompleted, requirePermission, requireRole, requireTenant } from '../middleware/auth';
 import {
   getInvoiceBalances,
   getPartyAccountSummary,
@@ -22,6 +22,7 @@ export const invoiceRouter = Router();
 
 invoiceRouter.use(
   requireAuth,
+  requireTenant,
   requireProfileCompleted,
   requireRole(Role.ADMIN, Role.WORKER)
 );
@@ -33,7 +34,7 @@ invoiceRouter.get('/account-summary', requirePermission('payments.view'), async 
   try {
     const partyId = typeof req.query.partyId === 'string' ? req.query.partyId : '';
     if (!partyId) throw new HttpError(400, 'partyId is required');
-    res.json({ account: await getPartyAccountSummary(partyId) });
+    res.json({ account: await getPartyAccountSummary(req.tenantId!, partyId) });
   } catch (err) {
     next(err);
   }
@@ -61,6 +62,7 @@ invoiceRouter.get('/', async (req, res, next) => {
 
     const andConditions: Prisma.SalesInvoiceWhereInput[] = [
       {
+        tenant_id: req.tenantId!,
         order: {
           status: { in: [OrderStatus.BILLED, OrderStatus.DISPATCHED] },
         },
@@ -167,9 +169,9 @@ invoiceRouter.get('/', async (req, res, next) => {
       orderBy: { created_at: 'desc' },
     });
 
-    const canSeeBalances = await roleHasPermission(req.authUser!.role, 'payments.view');
+    const canSeeBalances = await roleHasPermission(req.authUser!.role, 'payments.view', req.tenantId!);
     const balances = canSeeBalances
-      ? await getInvoiceBalances(invoices.map((i) => i.id))
+      ? await getInvoiceBalances(req.tenantId!, invoices.map((i) => i.id))
       : new Map();
 
     res.json({
@@ -196,14 +198,15 @@ invoiceRouter.get('/', async (req, res, next) => {
 
 invoiceRouter.get('/:id/payments', requirePermission('payments.view'), async (req, res, next) => {
   try {
-    const invoice = await prisma.salesInvoice.findUnique({
-      where: { id: String(req.params.id) },
+    const tenantId = req.tenantId!;
+    const invoice = await prisma.salesInvoice.findFirst({
+      where: { id: String(req.params.id), tenant_id: tenantId },
       select: { id: true },
     });
     if (!invoice) throw new HttpError(404, 'Sales invoice not found');
     const [payments, balances] = await Promise.all([
-      listInvoicePayments(invoice.id),
-      getInvoiceBalances([invoice.id]),
+      listInvoicePayments(tenantId, invoice.id),
+      getInvoiceBalances(tenantId, [invoice.id]),
     ]);
     res.json({ payments, balance: balances.get(invoice.id) ?? null });
   } catch (err) {
@@ -213,8 +216,9 @@ invoiceRouter.get('/:id/payments', requirePermission('payments.view'), async (re
 
 invoiceRouter.post('/:id/payments', requirePermission('payments.record'), async (req, res, next) => {
   try {
-    const payment = await recordInvoicePayment(String(req.params.id), req.authUser!.id, req.body);
-    const balances = await getInvoiceBalances([String(req.params.id)]);
+    const tenantId = req.tenantId!;
+    const payment = await recordInvoicePayment(tenantId, String(req.params.id), req.authUser!.id, req.body);
+    const balances = await getInvoiceBalances(tenantId, [String(req.params.id)]);
     res.status(201).json({ payment, balance: balances.get(String(req.params.id)) ?? null });
   } catch (err) {
     next(err);
@@ -223,8 +227,8 @@ invoiceRouter.post('/:id/payments', requirePermission('payments.record'), async 
 
 invoiceRouter.get('/:id', async (req, res, next) => {
   try {
-    const invoice = await prisma.salesInvoice.findUnique({
-      where: { id: String(req.params.id) },
+    const invoice = await prisma.salesInvoice.findFirst({
+      where: { id: String(req.params.id), tenant_id: req.tenantId! },
       include: {
         order: {
           select: {
@@ -262,9 +266,10 @@ invoiceRouter.get('/:id', async (req, res, next) => {
 invoiceRouter.post('/:id/delete-after-save-as', requirePermission('invoices.delete_after_save_as'), async (req, res, next) => {
   try {
     if (req.body?.confirm !== true) throw new HttpError(400, 'Confirmation is required to delete this bill');
-    const result = await purgeBillAfterSaveAs(String(req.params.id), req.authUser!.id);
-    emitOrderUpdated({ order_id: '', order_number: result.order_number, party_id: '', status: 'DELETED' });
-    emitPendingUpdated();
+    const tenantId = req.tenantId!;
+    const result = await purgeBillAfterSaveAs(tenantId, String(req.params.id), req.authUser!.id);
+    emitOrderUpdated(tenantId, { order_id: '', order_number: result.order_number, party_id: '', status: 'DELETED' });
+    emitPendingUpdated(tenantId);
     res.json(result);
   } catch (err) {
     next(err);
@@ -273,8 +278,8 @@ invoiceRouter.post('/:id/delete-after-save-as', requirePermission('invoices.dele
 
 invoiceRouter.get('/:id/xlsx', async (req, res, next) => {
   try {
-    const invoice = await prisma.salesInvoice.findUnique({
-      where: { id: String(req.params.id) },
+    const invoice = await prisma.salesInvoice.findFirst({
+      where: { id: String(req.params.id), tenant_id: req.tenantId! },
       include: { order: { select: { no_of_parcels: true, transport_name: true } } },
     });
     if (!invoice) throw new HttpError(404, 'Sales invoice not found');
@@ -296,8 +301,9 @@ invoiceRouter.get('/:id/xlsx', async (req, res, next) => {
 
 invoiceRouter.get('/:id/pdf', async (req, res, next) => {
   try {
-    const invoice = await prisma.salesInvoice.findUnique({
-      where: { id: String(req.params.id) },
+    const tenantId = req.tenantId!;
+    const invoice = await prisma.salesInvoice.findFirst({
+      where: { id: String(req.params.id), tenant_id: tenantId },
       include: {
         order: {
           select: {
@@ -315,8 +321,8 @@ invoiceRouter.get('/:id/pdf', async (req, res, next) => {
 
     const snapshot = invoice.snapshot_json as unknown as InvoiceSnapshot;
     const preparer = invoice.created_by
-      ? await prisma.user.findUnique({
-          where: { id: invoice.created_by },
+      ? await prisma.user.findFirst({
+          where: { id: invoice.created_by, tenant_id: tenantId },
           select: { username: true, worker_profile: { select: { full_name: true } } },
         })
       : null;

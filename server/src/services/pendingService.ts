@@ -10,15 +10,15 @@ export interface MasterPendingFilters {
   search?: string;
 }
 
-export async function countMasterPendingItems(): Promise<number> {
+export async function countMasterPendingItems(tenantId: string): Promise<number> {
   return prisma.pendingOrderItem.count({
-    where: { unfulfilled_packs: { gt: 0 } },
+    where: { tenant_id: tenantId, unfulfilled_packs: { gt: 0 } },
   });
 }
 
-export async function listMasterPendingItems(filters: MasterPendingFilters = {}) {
+export async function listMasterPendingItems(tenantId: string, filters: MasterPendingFilters = {}) {
   const rows = await prisma.pendingOrderItem.findMany({
-    where: { unfulfilled_packs: { gt: 0 } },
+    where: { tenant_id: tenantId, unfulfilled_packs: { gt: 0 } },
     include: {
       order: {
         select: {
@@ -178,11 +178,12 @@ export async function listMasterPendingItems(filters: MasterPendingFilters = {})
   };
 }
 
-export async function deleteMasterPendingItem(pendingItemId: string, actorId: string) {
-  return deletePendingQueueItem(pendingItemId, actorId);
+export async function deleteMasterPendingItem(tenantId: string, pendingItemId: string, actorId: string) {
+  return deletePendingQueueItem(tenantId, pendingItemId, actorId);
 }
 
 export async function deletePendingItemsByParty(
+  tenantId: string,
   partyId: string,
   actorId: string,
   scope: { productId?: string; size?: string } = {}
@@ -190,6 +191,7 @@ export async function deletePendingItemsByParty(
   const res = await prisma.$transaction(async (tx) => {
     const matches = await tx.pendingOrderItem.findMany({
       where: {
+        tenant_id: tenantId,
         party_id: partyId,
         ...(scope.productId || scope.size
           ? {
@@ -216,11 +218,12 @@ export async function deletePendingItemsByParty(
     const firmName = matches[0].party.firm_name;
 
     await tx.pendingOrderItem.deleteMany({
-      where: { id: { in: matchIds } },
+      where: { id: { in: matchIds }, tenant_id: tenantId },
     });
 
     const logEntry = await tx.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: actorId,
         action_type: 'DELETE_PENDING_ITEM',
         entity_type: 'PARTY',
@@ -243,8 +246,8 @@ export async function deletePendingItemsByParty(
     };
   });
 
-  emitPendingUpdated();
-  emitAuditCreated({
+  emitPendingUpdated(tenantId);
+  emitAuditCreated(tenantId, {
     id: res.logEntry.id,
     actor_id: actorId,
     action_type: 'DELETE_PENDING_ITEM',
@@ -261,6 +264,7 @@ export async function deletePendingItemsByParty(
 }
 
 export async function deletePendingItemsByProduct(
+  tenantId: string,
   productId: string,
   actorId: string,
   scope: { partyId?: string; size?: string } = {}
@@ -268,6 +272,7 @@ export async function deletePendingItemsByProduct(
   const res = await prisma.$transaction(async (tx) => {
     const matches = await tx.pendingOrderItem.findMany({
       where: {
+        tenant_id: tenantId,
         ...(scope.partyId ? { party_id: scope.partyId } : {}),
         variant: {
           product_id: productId,
@@ -298,11 +303,12 @@ export async function deletePendingItemsByProduct(
     const compName = matches[0].variant.product.company.name;
 
     await tx.pendingOrderItem.deleteMany({
-      where: { id: { in: matchIds } },
+      where: { id: { in: matchIds }, tenant_id: tenantId },
     });
 
     const logEntry = await tx.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: actorId,
         action_type: 'DELETE_PENDING_ITEM',
         entity_type: 'PRODUCT',
@@ -326,8 +332,8 @@ export async function deletePendingItemsByProduct(
     };
   });
 
-  emitPendingUpdated();
-  emitAuditCreated({
+  emitPendingUpdated(tenantId);
+  emitAuditCreated(tenantId, {
     id: res.logEntry.id,
     actor_id: actorId,
     action_type: 'DELETE_PENDING_ITEM',

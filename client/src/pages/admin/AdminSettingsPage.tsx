@@ -8,9 +8,11 @@ import { INDIAN_STATES } from '../../lib/indianStates';
 import { fetchAuthorizedDownload, triggerBlobDownload } from '../../lib/pdfDownload';
 import { formatIstDateTime } from '../../utils/orderStatus';
 import { CustomSelect } from '../../components/ui/CustomSelect';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { CardGridSkeleton } from '../../components/ui/Skeleton';
 
 interface ShopSettingsDto {
-  id: number;
+  id: string;
   firm_name: string;
   logo_url: string | null;
   address: string;
@@ -77,7 +79,7 @@ export function AdminSettingsPage() {
     try {
       const { blob, filename } = await fetchAuthorizedDownload(
         '/api/admin/backup/download',
-        `Hindustan-Brassiers-Backup-${new Date().toISOString().slice(0, 10)}.json`
+        `Wholesale-Shop-Backup-${new Date().toISOString().slice(0, 10)}.json`
       );
       const pickerWin = window as unknown as {
         showDirectoryPicker?: () => Promise<{
@@ -207,17 +209,24 @@ export function AdminSettingsPage() {
 
   if (canEditBusiness && (isLoading || !form)) {
     return (
-      <div className="py-8 text-center text-sm text-slate-500">
-        Loading shop &amp; invoice settings...
+      <div className="space-y-5">
+        <PageHeader
+          icon={Save}
+          title="Shop & Invoice Settings"
+          subtitle="Manage your firm details, GST slabs, invoice series, logo, and UPI QR"
+        />
+        <CardGridSkeleton count={2} colsClass="grid-cols-1 md:grid-cols-2" />
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-lg font-bold text-navy">Shop &amp; Invoice Settings</h2>
-      </div>
+      <PageHeader
+        icon={Save}
+        title="Shop & Invoice Settings"
+        subtitle="Manage your firm details, GST slabs, invoice series, logo, and UPI QR"
+      />
 
       {errorMsg && (
         <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
@@ -237,8 +246,8 @@ export function AdminSettingsPage() {
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-6 flex items-center justify-between gap-4">
           <div>
             <h3 className="font-bold text-navy flex items-center gap-2">
-              <Image className="w-4 h-4 text-amberB2B" />
-              Hindustan-Brassiers Logo
+              <Image className="w-4 h-4 text-[#C2410C]" />
+              Shop Logo
             </h3>
             <label className="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-navy hover:bg-navy-light text-white text-xs font-semibold cursor-pointer">
               {uploadLogoMutation.isPending ? 'Uploading...' : 'Upload Logo (PNG/JPG)'}

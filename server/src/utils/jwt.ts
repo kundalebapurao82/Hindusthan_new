@@ -9,6 +9,7 @@ export interface AuthJwtPayload {
   sub: string;
   role: Role;
   tv: number;
+  tid?: string | null;
 }
 
 export function signAuthToken(payload: AuthJwtPayload): string {
@@ -23,10 +24,17 @@ export function verifyAuthToken(token: string): AuthJwtPayload {
   if (typeof decoded !== 'object' || decoded === null || !decoded.sub) {
     throw new Error('Invalid token payload');
   }
+  const tid =
+    decoded.tid === undefined
+      ? undefined
+      : decoded.tid === null
+        ? null
+        : String(decoded.tid);
   return {
     sub: String(decoded.sub),
     role: decoded.role as Role,
     tv: Number(decoded.tv),
+    ...(tid !== undefined ? { tid } : {}),
   };
 }
 

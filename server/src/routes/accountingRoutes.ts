@@ -2,7 +2,7 @@ import { Prisma, Role } from '@prisma/client';
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { emitAuditCreated } from '../lib/socketHub';
-import { requireAuth, requirePermission, requireProfileCompleted, requireRole } from '../middleware/auth';
+import { requireAuth, requirePermission, requireProfileCompleted, requireRole, requireTenant } from '../middleware/auth';
 import {
   exportAccountingReportBuffer,
   exportCompleteAccountingZip,
@@ -23,7 +23,7 @@ import {
 
 export const accountingRouter = Router();
 
-accountingRouter.use(requireAuth, requireProfileCompleted, requirePermission('accounting.export'));
+accountingRouter.use(requireAuth, requireTenant, requireProfileCompleted, requirePermission('accounting.export'));
 
 function parseReportKey(raw: string): AccountingReportKey {
   if ((REPORT_KEYS as readonly string[]).includes(raw)) {
@@ -52,15 +52,15 @@ function parseFilters(query: Record<string, unknown>) {
 accountingRouter.get('/overview', async (req, res, next) => {
   try {
     const filters = parseFilters(req.query);
-    res.json(await getAccountingOverview(filters));
+    res.json(await getAccountingOverview(req.tenantId!, filters));
   } catch (err) {
     next(err);
   }
 });
 
-accountingRouter.get('/config', async (_req, res, next) => {
+accountingRouter.get('/config', async (req, res, next) => {
   try {
-    res.json({ config: await readAccountingConfigSafe() });
+    res.json({ config: await readAccountingConfigSafe(req.tenantId!) });
   } catch (err) {
     next(err);
   }
@@ -68,23 +68,26 @@ accountingRouter.get('/config', async (_req, res, next) => {
 
 accountingRouter.put('/config', requireRole(Role.ADMIN), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const parsed = accountingConfigSchema.parse(req.body);
     await ensureAccountingConfigColumn();
-    await prisma.shopSettings.upsert({
-      where: { id: 1 },
+    const settings = await prisma.shopSettings.upsert({
+      where: { tenant_id: tenantId },
       update: { accounting_config_json: parsed as unknown as Prisma.InputJsonValue },
-      create: { id: 1, accounting_config_json: parsed as unknown as Prisma.InputJsonValue },
+      create: { tenant_id: tenantId, accounting_config_json: parsed as unknown as Prisma.InputJsonValue },
+      select: { id: true },
     });
     const log = await prisma.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: req.authUser!.id,
         action_type: 'UPDATE_ACCOUNTING_CONFIG',
         entity_type: 'SHOP_SETTINGS',
-        entity_id: '1',
+        entity_id: settings.id,
         details_json: parsed as unknown as Prisma.InputJsonValue,
       },
     });
-    emitAuditCreated({
+    emitAuditCreated(tenantId, {
       id: log.id,
       actor_id: req.authUser!.id,
       action_type: log.action_type,
@@ -103,7 +106,7 @@ accountingRouter.get('/preview/:reportKey', async (req, res, next) => {
   try {
     const reportKey = parseReportKey(String(req.params.reportKey));
     const filters = parseFilters(req.query);
-    res.json(await previewAccountingReport(reportKey, filters));
+    res.json(await previewAccountingReport(req.tenantId!, reportKey, filters));
   } catch (err) {
     next(err);
   }
@@ -112,7 +115,7 @@ accountingRouter.get('/preview/:reportKey', async (req, res, next) => {
 accountingRouter.get('/export/complete-pack', async (req, res, next) => {
   try {
     const filters = parseFilters(req.query);
-    const { buffer, filename } = await exportCompleteAccountingZip(filters);
+    const { buffer, filename } = await exportCompleteAccountingZip(req.tenantId!, filters);
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
@@ -128,7 +131,11 @@ accountingRouter.get('/export/:reportKey', async (req, res, next) => {
   try {
     const reportKey = parseReportKey(String(req.params.reportKey));
     const filters = parseFilters(req.query);
-    const { buffer, filename, contentType } = await exportAccountingReportBuffer(reportKey, filters);
+    const { buffer, filename, contentType } = await exportAccountingReportBuffer(
+      req.tenantId!,
+      reportKey,
+      filters
+    );
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');

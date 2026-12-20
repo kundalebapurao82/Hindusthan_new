@@ -1,6 +1,6 @@
 import { Role } from '@prisma/client';
 import { Router } from 'express';
-import { requireAuth, requireProfileCompleted, requirePermission, requireRole } from '../middleware/auth';
+import { requireAuth, requireProfileCompleted, requirePermission, requireRole, requireTenant } from '../middleware/auth';
 import {
   billOrderAtomically,
   createWholesalerOrder,
@@ -15,6 +15,7 @@ export const fulfillmentRouter = Router();
 
 fulfillmentRouter.use(
   requireAuth,
+  requireTenant,
   requireProfileCompleted,
   requireRole(Role.WORKER, Role.ADMIN)
 );
@@ -28,7 +29,7 @@ fulfillmentRouter.get('/orders', requirePermission('orders.process', 'billing.cr
         : typeof req.query.q === 'string'
           ? req.query.q
           : undefined;
-    const orders = await listFulfillmentOrders(status, search);
+    const orders = await listFulfillmentOrders(req.tenantId!, status, search);
     res.json({ orders });
   } catch (err) {
     next(err);
@@ -37,7 +38,7 @@ fulfillmentRouter.get('/orders', requirePermission('orders.process', 'billing.cr
 
 fulfillmentRouter.post('/orders', requirePermission('orders.process'), async (req, res, next) => {
   try {
-    const order = await createWholesalerOrder(req.authUser!.id, req.body);
+    const order = await createWholesalerOrder(req.tenantId!, req.authUser!.id, req.body);
     res.status(201).json({ order });
   } catch (err) {
     next(err);
@@ -47,6 +48,7 @@ fulfillmentRouter.post('/orders', requirePermission('orders.process'), async (re
 fulfillmentRouter.post('/orders/:id/bill', requirePermission('billing.finalize'), async (req, res, next) => {
   try {
     const result = await billOrderAtomically(
+      req.tenantId!,
       String(req.params.id),
       req.authUser!.id,
       req.body,
@@ -61,6 +63,7 @@ fulfillmentRouter.post('/orders/:id/bill', requirePermission('billing.finalize')
 fulfillmentRouter.post('/orders/:id/dispatch', requirePermission('orders.process'), async (req, res, next) => {
   try {
     const order = await dispatchOrderAtomically(
+      req.tenantId!,
       String(req.params.id),
       req.authUser!.id,
       req.body
@@ -71,9 +74,9 @@ fulfillmentRouter.post('/orders/:id/dispatch', requirePermission('orders.process
   }
 });
 
-fulfillmentRouter.get('/pending-items', requirePermission('orders.process', 'pending.manage'), async (_req, res, next) => {
+fulfillmentRouter.get('/pending-items', requirePermission('orders.process', 'pending.manage'), async (req, res, next) => {
   try {
-    const pendingItems = await listPendingQueue();
+    const pendingItems = await listPendingQueue(req.tenantId!);
     res.json({ pendingItems });
   } catch (err) {
     next(err);
@@ -82,7 +85,7 @@ fulfillmentRouter.get('/pending-items', requirePermission('orders.process', 'pen
 
 fulfillmentRouter.delete('/pending-items/:id', requirePermission('pending.manage'), async (req, res, next) => {
   try {
-    await deletePendingQueueItem(String(req.params.id), req.authUser!.id);
+    await deletePendingQueueItem(req.tenantId!, String(req.params.id), req.authUser!.id);
     res.json({ message: 'Pending item deleted' });
   } catch (err) {
     next(err);
@@ -91,7 +94,7 @@ fulfillmentRouter.delete('/pending-items/:id', requirePermission('pending.manage
 
 fulfillmentRouter.delete('/pending-orders/:orderId', requirePermission('pending.manage'), async (req, res, next) => {
   try {
-    const result = await deletePendingOrder(String(req.params.orderId), req.authUser!.id);
+    const result = await deletePendingOrder(req.tenantId!, String(req.params.orderId), req.authUser!.id);
     res.json({ message: 'Pending order items cleared', deletedCount: result.deletedCount });
   } catch (err) {
     next(err);

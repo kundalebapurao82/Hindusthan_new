@@ -4,8 +4,9 @@ import { emitInventoryUpdated } from '../lib/socketHub';
 import { HttpError } from '../utils/httpError';
 import { companyCreateSchema, companyUpdateSchema } from '../validators/adminSchemas';
 
-export async function listCompanies() {
+export async function listCompanies(tenantId: string) {
   const companies = await prisma.company.findMany({
+    where: { tenant_id: tenantId },
     include: {
       _count: {
         select: { products: true },
@@ -24,12 +25,13 @@ export async function listCompanies() {
   }));
 }
 
-export async function createCompanyRecord(rawBody: unknown) {
+export async function createCompanyRecord(tenantId: string, rawBody: unknown) {
   const parsed = companyCreateSchema.parse(rawBody);
 
   try {
     const created = await prisma.company.create({
       data: {
+        tenant_id: tenantId,
         name: parsed.name,
         image_url: parsed.image_url || null,
       },
@@ -37,7 +39,7 @@ export async function createCompanyRecord(rawBody: unknown) {
         _count: { select: { products: true } },
       },
     });
-    emitInventoryUpdated();
+    emitInventoryUpdated(tenantId);
     return {
       id: created.id,
       name: created.name,
@@ -54,10 +56,12 @@ export async function createCompanyRecord(rawBody: unknown) {
   }
 }
 
-export async function updateCompanyRecord(companyId: string, rawBody: unknown) {
+export async function updateCompanyRecord(tenantId: string, companyId: string, rawBody: unknown) {
   const parsed = companyUpdateSchema.parse(rawBody);
 
-  const existing = await prisma.company.findUnique({ where: { id: companyId } });
+  const existing = await prisma.company.findFirst({
+    where: { id: companyId, tenant_id: tenantId },
+  });
   if (!existing) {
     throw new HttpError(404, 'Company not found');
   }
@@ -73,7 +77,7 @@ export async function updateCompanyRecord(companyId: string, rawBody: unknown) {
         _count: { select: { products: true } },
       },
     });
-    emitInventoryUpdated();
+    emitInventoryUpdated(tenantId);
     return {
       id: updated.id,
       name: updated.name,
@@ -90,14 +94,16 @@ export async function updateCompanyRecord(companyId: string, rawBody: unknown) {
   }
 }
 
-export async function deleteCompanyRecord(companyId: string) {
-  const existing = await prisma.company.findUnique({ where: { id: companyId } });
+export async function deleteCompanyRecord(tenantId: string, companyId: string) {
+  const existing = await prisma.company.findFirst({
+    where: { id: companyId, tenant_id: tenantId },
+  });
   if (!existing) {
     throw new HttpError(404, 'Company not found');
   }
 
   const lockedOrderCount = await prisma.orderItem.count({
-    where: { variant: { product: { company_id: companyId } } },
+    where: { tenant_id: tenantId, variant: { product: { company_id: companyId, tenant_id: tenantId } } },
   });
   if (lockedOrderCount > 0) {
     throw new HttpError(
@@ -107,7 +113,7 @@ export async function deleteCompanyRecord(companyId: string) {
   }
 
   const lockedPendingCount = await prisma.pendingOrderItem.count({
-    where: { variant: { product: { company_id: companyId } } },
+    where: { tenant_id: tenantId, variant: { product: { company_id: companyId, tenant_id: tenantId } } },
   });
   if (lockedPendingCount > 0) {
     throw new HttpError(
@@ -117,5 +123,5 @@ export async function deleteCompanyRecord(companyId: string) {
   }
 
   await prisma.company.delete({ where: { id: companyId } });
-  emitInventoryUpdated();
+  emitInventoryUpdated(tenantId);
 }

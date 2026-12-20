@@ -7,12 +7,26 @@ import { LayoutHeader } from './LayoutHeader';
 import { useAuthStore } from '../stores/authStore';
 import { userHasAnyPermission, type Permission } from '../lib/permissions';
 
+export type SidebarGroup =
+  | 'DAILY COUNTER'
+  | 'STOCK & CATALOG'
+  | 'ACCOUNTS & CA'
+  | 'ANALYTICS & ADMIN';
+
+const SIDEBAR_GROUPS: readonly SidebarGroup[] = [
+  'DAILY COUNTER',
+  'STOCK & CATALOG',
+  'ACCOUNTS & CA',
+  'ANALYTICS & ADMIN',
+];
+
 export interface SidebarNavItem {
   to: string;
   end?: boolean;
   label: string;
   icon: LucideIcon;
   badge?: string;
+  group: SidebarGroup;
   /** Shown only when the user holds at least one of these permissions. */
   anyOf?: readonly Permission[];
 }
@@ -24,7 +38,9 @@ interface StaffShellProps {
 
 export function StaffShell({ homeTo, navItems: allNavItems }: StaffShellProps) {
   const user = useAuthStore((s) => s.user);
-  const navItems = allNavItems.filter((item) => !item.anyOf || userHasAnyPermission(user, item.anyOf));
+  const navItems = allNavItems.filter(
+    (item) => !item.anyOf || userHasAnyPermission(user, item.anyOf)
+  );
   const [mobileOpen, setMobileOpen] = useState(false);
   const [desktopOpen, setDesktopOpen] = useState(true);
 
@@ -39,37 +55,48 @@ export function StaffShell({ homeTo, navItems: allNavItems }: StaffShellProps) {
   };
 
   const renderLinks = (onItemClick?: () => void) => (
-    <nav className="p-3 space-y-1">
-      {navItems.map(({ to, end, label, icon: Icon, badge }) => (
-        <NavLink
-          key={to}
-          to={to}
-          end={end}
-          onClick={onItemClick}
-          className={({ isActive }) =>
-            `flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
-              isActive
-                ? 'bg-[#1B2A4A] text-white shadow-xs'
-                : 'text-slate-700 hover:bg-slate-100 hover:text-navy'
-            }`
-          }
-        >
-          <span className="flex items-center gap-2.5 min-w-0">
-            <Icon className="w-4 h-4 shrink-0" />
-            <span className="truncate">{label}</span>
-          </span>
-          {badge && (
-            <span className="px-2 py-0.5 rounded-full bg-amberB2B text-white text-[11px] font-bold shrink-0">
-              {badge}
-            </span>
-          )}
-        </NavLink>
-      ))}
+    <nav className="p-3 space-y-4">
+      {SIDEBAR_GROUPS.map((group) => {
+        const items = navItems.filter((item) => item.group === group);
+        if (items.length === 0) return null;
+        return (
+          <div key={group} className="space-y-1">
+            <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              {group}
+            </p>
+            {items.map(({ to, end, label, icon: Icon, badge }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={end}
+                onClick={onItemClick}
+                className={({ isActive }) =>
+                  `flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13.5px] border-l-[3px] transition-colors focus:outline-none ${
+                    isActive
+                      ? 'bg-indigo-50 text-[#1E3A5F] font-semibold border-[#1E3A5F]'
+                      : 'border-transparent text-slate-600 font-medium hover:bg-slate-100/80 hover:text-slate-900'
+                  }`
+                }
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </span>
+                {badge && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#C2410C] text-white text-[11px] font-bold shrink-0">
+                    {badge}
+                  </span>
+                )}
+              </NavLink>
+            ))}
+          </div>
+        );
+      })}
     </nav>
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-[#F8F9FB] flex flex-col">
       <LayoutHeader
         homeTo={homeTo}
         showSidebarToggle
@@ -79,11 +106,11 @@ export function StaffShell({ homeTo, navItems: allNavItems }: StaffShellProps) {
       <div className="flex-1 flex relative">
         {/* Desktop Collapsible Left Sidebar */}
         <aside
-          className={`hidden lg:block bg-white border-r border-slate-200 transition-all duration-200 shrink-0 ${
+          className={`hidden lg:block bg-white border-r border-slate-200/90 transition-all duration-200 shrink-0 ${
             desktopOpen ? 'w-60' : 'w-0 overflow-hidden border-r-0'
           }`}
         >
-          <div className="w-60 sticky top-14 max-h-[calc(100vh-3.5rem)] overflow-y-auto">
+          <div className="w-60 sticky top-[3.75rem] max-h-[calc(100vh-3.75rem)] overflow-y-auto">
             {renderLinks()}
           </div>
         </aside>
@@ -96,12 +123,12 @@ export function StaffShell({ homeTo, navItems: allNavItems }: StaffShellProps) {
               onClick={() => setMobileOpen(false)}
             />
             <aside className="relative z-50 w-72 max-w-[82vw] bg-white h-full shadow-2xl border-r border-slate-200 flex flex-col">
-              <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 bg-[#1B2A4A] text-white shrink-0">
-                <span className="text-sm font-bold tracking-tight">Navigation</span>
+              <div className="h-15 min-h-[3.75rem] px-4 flex items-center justify-between border-b border-slate-200 bg-white text-slate-900 shrink-0">
+                <span className="font-display text-sm font-bold tracking-tight">Navigation</span>
                 <button
                   type="button"
                   onClick={() => setMobileOpen(false)}
-                  className="p-1.5 rounded-lg hover:bg-white/10"
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                   aria-label="Close sidebar"
                 >
                   <X className="w-5 h-5" />

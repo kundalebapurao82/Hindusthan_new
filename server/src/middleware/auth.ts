@@ -1,11 +1,13 @@
 import type { NextFunction, Request, Response } from 'express';
-import { Role } from '@prisma/client';
+import { Role, TenantStatus } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { AUTH_COOKIE_NAME, verifyAuthToken } from '../utils/jwt';
 import { roleHasPermission, type Permission } from '../services/permissions';
 
 export interface AuthenticatedUser {
   id: string;
+  tenant_id: string | null;
+  tenant_status: TenantStatus | null;
   username: string;
   role: Role;
   mobile: string | null;
@@ -18,6 +20,7 @@ declare global {
   namespace Express {
     interface Request {
       authUser?: AuthenticatedUser;
+      tenantId?: string;
     }
   }
 }
@@ -35,8 +38,15 @@ export function invalidateAuthUserCache(userId?: string): void {
   }
 }
 
+export function invalidateTenantAuthCache(tenantId: string): void {
+  for (const [uid, entry] of authUserCache.entries()) {
+    if (entry.user?.tenant_id === tenantId) {
+      authUserCache.delete(uid);
+    }
+  }
+}
+
 export async function getAuthUserById(userId: string): Promise<AuthenticatedUser | null> {
-  // Automatically reset cache if tests monkey-patch prisma.user.findUnique
   if (lastFindUniqueRef !== prisma.user.findUnique) {
     authUserCache.clear();
     inflightAuthLookups.clear();
@@ -59,21 +69,33 @@ export async function getAuthUserById(userId: string): Promise<AuthenticatedUser
         where: { id: userId },
         select: {
           id: true,
+          tenant_id: true,
           username: true,
           role: true,
           mobile: true,
           profile_completed: true,
           is_active: true,
           token_version: true,
+          tenant: { select: { status: true } },
         },
       });
-      // Only cache active users; inactive/missing checks hit DB fresh or expire quickly
       if (user) {
-        authUserCache.set(userId, { loadedAt: Date.now(), user });
-      } else {
-        authUserCache.delete(userId);
+        const normalized: AuthenticatedUser = {
+          id: user.id,
+          tenant_id: user.tenant_id ?? null,
+          tenant_status: user.tenant?.status ?? null,
+          username: user.username,
+          role: user.role,
+          mobile: user.mobile,
+          profile_completed: user.profile_completed,
+          is_active: user.is_active,
+          token_version: user.token_version,
+        };
+        authUserCache.set(userId, { loadedAt: Date.now(), user: normalized });
+        return normalized;
       }
-      return user;
+      authUserCache.delete(userId);
+      return null;
     } finally {
       inflightAuthLookups.delete(userId);
     }
@@ -105,13 +127,49 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
 
+  if (payload.tid !== undefined && payload.tid !== user.tenant_id) {
+    res.status(401).json({ error: 'Session tenant mismatch' });
+    return;
+  }
+
   req.authUser = user;
+  if (user.tenant_id) {
+    req.tenantId = user.tenant_id;
+  }
   next();
 }
 
-/**
- * Role gate. SUPER_ADMIN has full application access, so it passes every gate that admits ADMIN.
- */
+export function requireTenant(req: Request, res: Response, next: NextFunction): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (!req.tenantId) {
+    res.status(403).json({ error: 'Forbidden: shop tenant context required' });
+    return;
+  }
+  if (req.authUser.tenant_status === TenantStatus.SUSPENDED) {
+    res.status(403).json({
+      error: 'This shop workspace is currently suspended. Contact platform support.',
+      code: 'TENANT_SUSPENDED',
+    });
+    return;
+  }
+  next();
+}
+
+export function requirePlatformSuperAdmin(req: Request, res: Response, next: NextFunction): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (req.authUser.role !== Role.SUPER_ADMIN || req.authUser.tenant_id !== null) {
+    res.status(403).json({ error: 'Forbidden: platform administrator access required' });
+    return;
+  }
+  next();
+}
+
 export function requireRole(...allowedRoles: Role[]) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!req.authUser) {
@@ -119,10 +177,7 @@ export function requireRole(...allowedRoles: Role[]) {
       return;
     }
     const role = req.authUser.role;
-    const allowed =
-      allowedRoles.includes(role) ||
-      (role === Role.SUPER_ADMIN && allowedRoles.includes(Role.ADMIN));
-    if (!allowed) {
+    if (!allowedRoles.includes(role)) {
       res.status(403).json({ error: 'Forbidden: insufficient permissions' });
       return;
     }
@@ -147,7 +202,6 @@ export function requireProfileCompleted(req: Request, res: Response, next: NextF
 
 /**
  * Permission gate (server-side RBAC). Passes when the user's role holds ANY of the listed permissions.
- * Role defaults live in services/permissions.ts and can be overridden by Super Admin.
  */
 export function requirePermission(...permissions: Permission[]) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -157,7 +211,7 @@ export function requirePermission(...permissions: Permission[]) {
     }
     try {
       for (const permission of permissions) {
-        if (await roleHasPermission(req.authUser.role, permission)) {
+        if (await roleHasPermission(req.authUser.role, permission, req.tenantId ?? req.authUser.tenant_id)) {
           next();
           return;
         }

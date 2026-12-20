@@ -36,6 +36,9 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return result;
 }
 
+const tenantRoleRoom = (tenantId: string, role: 'ADMIN' | 'WORKER') =>
+  `tenant:${tenantId}:role:${role}`;
+
 export function initSocketHub(io: SocketIOServer): void {
   ioInstance = io;
 
@@ -68,7 +71,7 @@ export function initSocketHub(io: SocketIOServer): void {
 
   io.on('connection', (socket) => {
     const user = socket.data.authUser as
-      | { id: string; role: Role; username: string }
+      | { id: string; tenant_id: string | null; role: Role; username: string }
       | undefined;
     if (!user) {
       socket.disconnect(true);
@@ -77,41 +80,43 @@ export function initSocketHub(io: SocketIOServer): void {
 
     void socket.join(`user:${user.id}`);
 
-    if (user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN) {
-      void socket.join('role:ADMIN');
-    } else if (user.role === Role.WORKER) {
-      void socket.join('role:WORKER');
+    if (user.tenant_id) {
+      if (user.role === Role.ADMIN) {
+        void socket.join(tenantRoleRoom(user.tenant_id, 'ADMIN'));
+      } else if (user.role === Role.WORKER) {
+        void socket.join(tenantRoleRoom(user.tenant_id, 'WORKER'));
+      }
     }
   });
 }
 
-export function emitOrderUpdated(event: OrderUpdatedEvent): void {
-  if (!ioInstance) return;
-  ioInstance.to('role:ADMIN').emit('order:updated', event);
-  ioInstance.to('role:WORKER').emit('order:updated', event);
+export function emitOrderUpdated(tenantId: string, event: OrderUpdatedEvent): void {
+  if (!ioInstance || !tenantId) return;
+  ioInstance.to(tenantRoleRoom(tenantId, 'ADMIN')).emit('order:updated', event);
+  ioInstance.to(tenantRoleRoom(tenantId, 'WORKER')).emit('order:updated', event);
 }
 
-export function emitCatalogUpdated(): void {
-  if (!ioInstance) return;
-  ioInstance.to('role:ADMIN').emit('catalog:updated');
-  ioInstance.to('role:WORKER').emit('catalog:updated');
+export function emitCatalogUpdated(tenantId: string): void {
+  if (!ioInstance || !tenantId) return;
+  ioInstance.to(tenantRoleRoom(tenantId, 'ADMIN')).emit('catalog:updated');
+  ioInstance.to(tenantRoleRoom(tenantId, 'WORKER')).emit('catalog:updated');
 }
 
-export function emitInventoryUpdated(): void {
-  if (!ioInstance) return;
-  ioInstance.to('role:ADMIN').emit('inventory:updated');
-  ioInstance.to('role:WORKER').emit('inventory:updated');
+export function emitInventoryUpdated(tenantId: string): void {
+  if (!ioInstance || !tenantId) return;
+  ioInstance.to(tenantRoleRoom(tenantId, 'ADMIN')).emit('inventory:updated');
+  ioInstance.to(tenantRoleRoom(tenantId, 'WORKER')).emit('inventory:updated');
 }
 
-export function emitPendingUpdated(): void {
-  if (!ioInstance) return;
-  ioInstance.to('role:ADMIN').emit('pending:updated');
-  ioInstance.to('role:WORKER').emit('pending:updated');
+export function emitPendingUpdated(tenantId: string): void {
+  if (!ioInstance || !tenantId) return;
+  ioInstance.to(tenantRoleRoom(tenantId, 'ADMIN')).emit('pending:updated');
+  ioInstance.to(tenantRoleRoom(tenantId, 'WORKER')).emit('pending:updated');
 }
 
-export function emitAuditCreated(event: AuditCreatedEvent): void {
-  if (!ioInstance) return;
-  ioInstance.to('role:ADMIN').emit('audit:created', event);
+export function emitAuditCreated(tenantId: string, event: AuditCreatedEvent): void {
+  if (!ioInstance || !tenantId) return;
+  ioInstance.to(tenantRoleRoom(tenantId, 'ADMIN')).emit('audit:created', event);
 }
 
 export function emitNotificationCreated(userIds: string[]): void {

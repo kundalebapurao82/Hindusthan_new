@@ -15,11 +15,13 @@ import { ApiError, apiFetch } from '../../lib/api';
 import { INDIAN_STATES } from '../../lib/indianStates';
 import { useBackClose } from '../../hooks/useBackClose';
 import { CustomSelect } from '../../components/ui/CustomSelect';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { TableRowsSkeleton } from '../../components/ui/Skeleton';
 import type { PartyDto } from '../../types/auth';
 import { ROLE_LABELS, type UserRole } from '../../lib/constants';
 import { usePermission } from '../../lib/permissions';
 
-type StaffRole = 'WORKER' | 'ADMIN' | 'SUPER_ADMIN';
+type StaffRole = 'WORKER' | 'ADMIN';
 
 function RoleBadge({ role }: { role: UserRole }) {
   const tone =
@@ -90,12 +92,7 @@ export function AdminAccountsPage() {
     tabChoice === 'PARTIES' && !canManageParties ? 'STAFF' : tabChoice === 'STAFF' && !canManageStaff ? 'PARTIES' : tabChoice;
   const roleOptions: Array<{ value: StaffRole; label: string }> = [
     ...(canManageWorkers ? [{ value: 'WORKER' as const, label: 'Worker (shop staff)' }] : []),
-    ...(canManageAdmins
-      ? [
-          { value: 'ADMIN' as const, label: 'Admin (manager)' },
-          { value: 'SUPER_ADMIN' as const, label: 'Super Admin (owner)' },
-        ]
-      : []),
+    ...(canManageAdmins ? [{ value: 'ADMIN' as const, label: 'Admin (shop co-owner / manager)' }] : []),
   ];
   const [newRole, setNewRole] = useState<StaffRole>(canManageWorkers ? 'WORKER' : 'ADMIN');
 
@@ -377,29 +374,39 @@ export function AdminAccountsPage() {
 
   return (
     <div className="space-y-5">
+      <PageHeader
+        icon={Users}
+        title="Accounts & Parties"
+        subtitle="Manage retailer parties with GSTINs and provision counter staff accounts"
+      />
+
       {/* Top Tabs */}
-      <div className="bg-white border border-slate-200 rounded-xl p-2 shadow-xs flex flex-wrap gap-2">
+      <div className="bg-white border border-slate-200/80 rounded-2xl p-2 shadow-xs flex flex-wrap gap-2">
         {canManageParties && (
         <button
           type="button"
           onClick={() => setActiveTab('PARTIES')}
-          className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+          className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
             activeTab === 'PARTIES'
-              ? 'bg-navy text-white shadow-xs'
-              : 'text-slate-600 hover:bg-slate-100 hover:text-navy'
+              ? 'bg-[#1E3A5F] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
           }`}
         >
           <Building2 className="w-4 h-4 shrink-0" />
           Parties (Retailers)
-          <span
-            className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
-              activeTab === 'PARTIES'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-100 text-slate-700'
-            }`}
-          >
-            {parties.length}
-          </span>
+          {partiesQuery.isLoading ? (
+            <span className="h-4 w-6 rounded-full bg-slate-200/80 animate-pulse" />
+          ) : (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                activeTab === 'PARTIES'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              {parties.length}
+            </span>
+          )}
         </button>
         )}
 
@@ -407,34 +414,38 @@ export function AdminAccountsPage() {
         <button
           type="button"
           onClick={() => setActiveTab('STAFF')}
-          className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+          className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
             activeTab === 'STAFF'
-              ? 'bg-navy text-white shadow-xs'
-              : 'text-slate-600 hover:bg-slate-100 hover:text-navy'
+              ? 'bg-[#1E3A5F] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
           }`}
         >
           <Users className="w-4 h-4 shrink-0" />
           Staff Accounts
-          <span
-            className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
-              activeTab === 'STAFF'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-100 text-slate-700'
-            }`}
-          >
-            {usersData?.users.length ?? 0}
-          </span>
+          {!usersData ? (
+            <span className="h-4 w-6 rounded-full bg-slate-200/80 animate-pulse" />
+          ) : (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                activeTab === 'STAFF'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              {usersData.users.length}
+            </span>
+          )}
         </button>
         )}
       </div>
 
       {/* TAB 1: PARTIES (RETAILERS MASTER DIRECTORY) */}
       {activeTab === 'PARTIES' && canManageParties && (
-        <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 sm:p-6 space-y-4">
+        <section className="bg-white border border-slate-200/80 rounded-2xl shadow-xs p-4 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-navy flex items-center gap-2">
-                <Building2 className="w-5 h-5 text-amberB2B" />
+              <h2 className="font-display text-lg font-bold text-slate-900 flex items-center gap-2">
+                <Building2 className="w-5 h-5 text-[#C2410C]" />
                 Parties (Retailers) Directory
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -445,32 +456,32 @@ export function AdminAccountsPage() {
             <button
               type="button"
               onClick={openCreateParty}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[42px] rounded-xl bg-amberB2B hover:bg-amberB2B-dark text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[42px] rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs sm:text-sm font-semibold shadow-xs transition-colors cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4" />
-              Add Party
+              + Add Party
             </button>
           </div>
 
           {partySuccess && (
-            <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-sm text-emerald-800">
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-sm text-emerald-800">
               {partySuccess}
             </div>
           )}
 
-          <div className="relative max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+          <div className="relative w-full">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={partySearch}
               onChange={(e) => setPartySearch(e.target.value)}
               placeholder="Search party name, owner, mobile, GSTIN, state..."
-              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-navy"
+              className="w-full h-10 pl-10 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
             />
           </div>
 
           {partiesQuery.isLoading ? (
-            <div className="py-10 text-center text-sm text-slate-500">Loading parties...</div>
+            <TableRowsSkeleton rows={6} cols={6} />
           ) : parties.length === 0 ? (
             <div className="py-10 text-center text-sm text-slate-500">
               No parties registered yet. Click &ldquo;+ Add Party&rdquo; to add your first buyer.

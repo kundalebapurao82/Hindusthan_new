@@ -69,7 +69,7 @@ class TwilioSmsAdapter implements SmsAdapter {
     const body = new URLSearchParams({
       To: `+91${mobile}`,
       From: env.TWILIO_FROM_NUMBER,
-      Body: `Your M/S Hindustan-Brassiers password reset OTP is ${otp}. Valid for 5 minutes.`,
+      Body: `Your Wholesale Portal password reset OTP is ${otp}. Valid for 5 minutes.`,
     });
     const response = await fetch(
       `https://api.twilio.com/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/Messages.json`,

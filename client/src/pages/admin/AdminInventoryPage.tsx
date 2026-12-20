@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  Boxes,
   Building2,
+  ChevronRight,
   ImageIcon,
   Pencil,
   Plus,
@@ -15,6 +17,8 @@ import { CategoriesManagementView } from '../../components/CategoriesManagementV
 import { CompanyFormModal } from '../../components/CompanyFormModal';
 import { ImageGalleryModal } from '../../components/ImageGalleryModal';
 import { ProductFormModal } from '../../components/ProductFormModal';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { CardGridSkeleton } from '../../components/ui/Skeleton';
 import { ApiError, apiFetch, resolveAssetUrl } from '../../lib/api';
 import type { CategoryDto, CompanyDto, InventoryProductDto } from '../../types/inventory';
 import { formatMrp, staffBillingRate } from '../../lib/price';
@@ -133,36 +137,50 @@ export function AdminInventoryPage() {
 
     return (
       <div className="space-y-4">
-        <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-sm space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg sm:text-xl font-bold text-navy">Companies</h2>
-
+        <PageHeader
+          icon={Boxes}
+          title="Inventory Management"
+          subtitle="Manage garment brands, categories, styles, MRP, HSN codes, and SKU grids"
+          breadcrumbs={
+            <div className="flex items-center gap-1 text-xs font-medium text-slate-500">
+              <span className="text-[#1E3A5F] font-semibold">Companies</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+              <span>Categories</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+              <span>Products</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+              <span>SKUs</span>
+            </div>
+          }
+          actions={
             <button
               type="button"
               onClick={() => {
                 setEditingCompany(null);
                 setCompanyModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-navy hover:bg-navy-light text-white text-xs sm:text-sm font-bold shadow-xs"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs sm:text-sm font-semibold shadow-xs transition-colors"
             >
               <Plus className="w-4 h-4" />
-              Add Company
+              + Add Company
             </button>
-          </div>
+          }
+        />
 
-          <div className="relative max-w-sm">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+        <section className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+          <div className="relative w-full">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Search companies..."
+              placeholder="Search garment brands, companies, or categories..."
               value={companySearch}
               onChange={(e) => setCompanySearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-navy"
+              className="w-full h-10 pl-10 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
             />
           </div>
 
           {companiesQuery.isLoading ? (
-            <div className="py-12 text-center text-sm text-slate-500">Loading companies...</div>
+            <CardGridSkeleton count={5} colsClass="grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5" />
           ) : (
             <div className="space-y-4">
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
@@ -305,7 +323,47 @@ export function AdminInventoryPage() {
 
   return (
     <div className="space-y-4">
-      <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-sm space-y-4">
+      <PageHeader
+        icon={Boxes}
+        title={companyHeader?.name ?? 'Company Catalog'}
+        subtitle={`${products.length} ${products.length === 1 ? 'product' : 'products'} in this brand`}
+        breadcrumbs={
+          <div className="flex items-center gap-1 text-xs font-medium text-slate-500">
+            <button
+              type="button"
+              onClick={() => {
+                setProductSearch('');
+                setActionError(null);
+                goBackToCompanies();
+              }}
+              className="hover:text-[#1E3A5F] hover:underline"
+            >
+              Companies
+            </button>
+            <ChevronRight className="w-3.5 h-3.5" />
+            <span className="text-[#1E3A5F] font-semibold truncate max-w-[160px]">
+              {companyHeader?.name ?? 'Company'}
+            </span>
+            <ChevronRight className="w-3.5 h-3.5" />
+            <span>Products &amp; SKUs</span>
+          </div>
+        }
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              setEditingProduct(null);
+              setProductModalOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs sm:text-sm font-semibold shadow-xs shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            + Add New Product
+          </button>
+        }
+      />
+
+      <section className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
         {/* Top Bar */}
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -316,7 +374,7 @@ export function AdminInventoryPage() {
                 setActionError(null);
                 goBackToCompanies();
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-navy"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Companies
@@ -331,7 +389,7 @@ export function AdminInventoryPage() {
                       setEditingCompany(activeCompany);
                       setCompanyModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-navy"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                     Edit Company
@@ -348,7 +406,7 @@ export function AdminInventoryPage() {
                         deleteCompanyMutation.mutate(activeCompany.id);
                       }
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-semibold"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-semibold"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Delete
@@ -358,9 +416,9 @@ export function AdminInventoryPage() {
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-slate-100">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-12 h-12 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+              <div className="w-11 h-11 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
                 {companyHeader?.image_url ? (
                   <img
                     src={resolveAssetUrl(companyHeader.image_url)}
@@ -368,54 +426,32 @@ export function AdminInventoryPage() {
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <Building2 className="w-6 h-6 text-slate-400" />
+                  <Building2 className="w-5 h-5 text-slate-400" />
                 )}
               </div>
-              <div className="min-w-0">
-                <h2 className="text-lg sm:text-xl font-bold text-navy truncate">
-                  {companyHeader?.name ?? 'Company'}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  {products.length} {products.length === 1 ? 'product' : 'products'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
-              <div className="relative flex-1 sm:w-60">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <div className="relative flex-1 sm:min-w-[320px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  placeholder="Search products..."
+                  placeholder="Search products, HSN, or colors..."
                   value={productSearch}
                   onChange={(e) => setProductSearch(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-navy"
+                  className="w-full h-10 pl-10 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingProduct(null);
-                  setProductModalOpen(true);
-                }}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-navy hover:bg-navy-light text-white text-xs sm:text-sm font-bold shadow-xs shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                Add New Product
-              </button>
             </div>
           </div>
         </div>
 
         {actionError && (
-          <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700 font-medium">
+          <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700 font-medium">
             {actionError}
           </div>
         )}
 
         {/* Compact Square/Rectangular Product Grid */}
         {companyProductsQuery.isLoading ? (
-          <div className="py-12 text-center text-sm text-slate-500">Loading products...</div>
+          <CardGridSkeleton count={5} colsClass="grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5" />
         ) : products.length === 0 ? (
           <div className="py-12 text-center space-y-2 border border-dashed border-slate-300 rounded-xl bg-slate-50">
             <ImageIcon className="w-8 h-8 text-slate-400 mx-auto" />

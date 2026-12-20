@@ -6,6 +6,8 @@ import { OrderDetailModal } from '../../components/OrderDetailModal';
 import { InvoicePreviewModal } from '../../components/InvoicePreviewModal';
 import { downloadInvoicePdf } from '../../lib/pdfDownload';
 import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { TableRowsSkeleton } from '../../components/ui/Skeleton';
 import { BalanceBadge, RecordPaymentModal, type InvoiceBalance } from '../../components/RecordPaymentModal';
 import { usePermission } from '../../lib/permissions';
 
@@ -102,96 +104,86 @@ export function SalesTransactionsPage() {
   };
 
   return (
-    <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 sm:p-6 space-y-4">
-      <div>
-        <h2 className="text-lg font-bold text-navy flex items-center gap-2">
-          <FileText className="w-5 h-5 text-amberB2B" />
-          Sales Transactions &amp; E-Receipts Archive
-        </h2>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        icon={FileText}
+        title="Sales Transactions"
+        subtitle="Browse finalized tax invoices, track payment receipts, and download invoice PDFs"
+      />
 
-      {/* Filter Bar */}
-      <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-              Invoice No.
-            </label>
-            <input
-              type="text"
-              placeholder="e.g. 401/26-27"
-              value={invoiceNo}
-              onChange={(e) => setInvoiceNo(e.target.value)}
-              className="w-full min-h-[42px] px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-            />
-          </div>
+      <section className="bg-white border border-slate-200/80 rounded-2xl shadow-xs p-4 sm:p-5 space-y-4">
+        {/* Filter Bar */}
+        <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Invoice No.
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. 401/26-27"
+                value={invoiceNo}
+                onChange={(e) => setInvoiceNo(e.target.value)}
+                className="w-full h-[38px] px-3 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+              />
+            </div>
 
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-              Party (Retailer)
-            </label>
-            <input
-              type="text"
-              placeholder="Firm name..."
-              value={party}
-              onChange={(e) => setParty(e.target.value)}
-              className="w-full min-h-[42px] px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-            />
-          </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Party (Retailer)
+              </label>
+              <input
+                type="text"
+                placeholder="Firm name..."
+                value={party}
+                onChange={(e) => setParty(e.target.value)}
+                className="w-full h-[38px] px-3 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+              />
+            </div>
 
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-              From Date
-            </label>
-            <CustomDatePicker
-              ariaLabel="From Date"
-              label="From Date"
-              value={dateFrom}
-              onChange={setDateFrom}
-              placeholder="From (dd-mm-yyyy)"
-            />
-          </div>
+            <div>
+              <CustomDatePicker
+                ariaLabel="From Date"
+                label="From Date"
+                value={dateFrom}
+                onChange={setDateFrom}
+                placeholder="From (dd-mm-yyyy)"
+              />
+            </div>
 
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-              To Date
-            </label>
-            <CustomDatePicker
-              ariaLabel="To Date"
-              label="To Date"
-              value={dateTo}
-              onChange={setDateTo}
-              placeholder="To (dd-mm-yyyy)"
-            />
-          </div>
+            <div>
+              <CustomDatePicker
+                ariaLabel="To Date"
+                label="To Date"
+                value={dateTo}
+                onChange={setDateTo}
+                placeholder="To (dd-mm-yyyy)"
+              />
+            </div>
 
-          <div className="flex gap-2 items-end">
-
-            {hasActiveFilters && (
+            <div className="flex items-end">
               <button
                 type="button"
+                disabled={!hasActiveFilters}
                 onClick={clearFilters}
                 title="Clear all filters"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 shrink-0"
+                className="w-full h-[38px] inline-flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Clear
+                Clear Filters
               </button>
-            )}
+            </div>
           </div>
         </div>
-      </div>
 
-      {pdfError && (
-        <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-sm text-red-700">
-          {pdfError}
-        </div>
-      )}
+        {pdfError && (
+          <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-sm text-red-700">
+            {pdfError}
+          </div>
+        )}
 
-      {isLoading ? (
-        <div className="py-8 text-center text-sm text-slate-500">
-          Loading sales transactions...
-        </div>
+        {isLoading ? (
+          <TableRowsSkeleton rows={7} cols={6} />
       ) : !data?.invoices.length ? (
         <div className="py-10 text-center text-sm text-slate-500">
           {hasActiveFilters
@@ -357,6 +349,7 @@ export function SalesTransactionsPage() {
 
       <RecordPaymentModal invoice={paymentInvoice} onClose={() => setPaymentInvoice(null)} />
 
-    </section>
+      </section>
+    </div>
   );
 }

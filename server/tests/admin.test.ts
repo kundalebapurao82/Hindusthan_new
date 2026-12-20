@@ -120,8 +120,8 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
       mobile: '9822012345',
       email: 'patil@example.com',
       gstin: '27ABCDE1234F1Z5',
-      bill_address: 'Main Road, Kolhapur',
-      ship_address: 'Main Road, Kolhapur',
+      bill_address: 'Main Road, Pune',
+      ship_address: 'Main Road, Pune',
       state: 'Maharashtra',
       shop_id_opt: 'SHOP-1',
       is_active: true,
@@ -132,10 +132,12 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
   const mockUsers = new Map<string, Record<string, unknown>>();
 
   const origUserFindUnique = prisma.user.findUnique;
+  const origUserFindFirst = prisma.user.findFirst;
   const origUserCreate = prisma.user.create;
   const origUserDelete = prisma.user.delete;
   const origPartyFindMany = prisma.party.findMany;
   const origPartyFindUnique = prisma.party.findUnique;
+  const origPartyFindFirst = prisma.party.findFirst;
   const origPartyCreate = prisma.party.create;
   const origPartyUpdate = prisma.party.update;
   const origPartyDelete = prisma.party.delete;
@@ -143,6 +145,7 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
   const origActivityCount = prisma.activityLog.count;
   const origCompanyFindMany = prisma.company.findMany;
   const origCompanyFindUnique = prisma.company.findUnique;
+  const origCompanyFindFirst = prisma.company.findFirst;
   const origCompanyCreate = prisma.company.create;
   const origCompanyUpdate = prisma.company.update;
   const origCompanyDelete = prisma.company.delete;
@@ -153,6 +156,8 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
   const origCategoryUpdate = prisma.category.update;
   const origProductFindMany = prisma.product.findMany;
   const origProductFindUnique = prisma.product.findUnique;
+  const origProductFindFirst = prisma.product.findFirst;
+  const origProductFindFirstOrThrow = prisma.product.findFirstOrThrow;
   const origProductFindUniqueOrThrow = prisma.product.findUniqueOrThrow;
   const origProductCreate = prisma.product.create;
   const origProductUpdate = prisma.product.update;
@@ -179,8 +184,19 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
   }
 
   before(async () => {
+    const tenant = {
+      id: 'tenant-1',
+      slug: 'shree-laxmi',
+      shop_name: 'Shree Laxmi Garments',
+      status: 'ACTIVE',
+      plan: 'FREE_TRIAL',
+      trial_ends_at: null,
+      shop_settings: null,
+    };
     mockUsers.set('admin-1', {
       id: 'admin-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'admin',
       role: Role.ADMIN,
       mobile: null,
@@ -190,6 +206,8 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
     });
     mockUsers.set('worker-1', {
       id: 'worker-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'worker01',
       role: Role.WORKER,
       mobile: '9876543210',
@@ -199,6 +217,8 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
     });
     mockUsers.set('worker-history', {
       id: 'worker-history',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'worker_hist',
       role: Role.WORKER,
       mobile: '9822012345',
@@ -212,6 +232,17 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
     }) => {
       if (args.where.id) return mockUsers.get(args.where.id) ?? null;
       if (args.where.username) {
+        return (
+          Array.from(mockUsers.values()).find((u) => u.username === args.where.username) ?? null
+        );
+      }
+      return null;
+    };
+    (prisma.user as unknown as Record<string, unknown>).findFirst = async (args: {
+      where: { id?: string; username?: string };
+    }) => {
+      if (args.where?.id) return mockUsers.get(args.where.id) ?? null;
+      if (args.where?.username) {
         return (
           Array.from(mockUsers.values()).find((u) => u.username === args.where.username) ?? null
         );
@@ -266,6 +297,9 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
     (prisma.party as unknown as Record<string, unknown>).findUnique = async (args: {
       where: { id: string };
     }) => mockParties.find((p) => p.id === args.where.id) ?? null;
+    (prisma.party as unknown as Record<string, unknown>).findFirst = async (args: {
+      where: { id?: string };
+    }) => mockParties.find((p) => p.id === args.where?.id) ?? null;
 
     (prisma.party as unknown as Record<string, unknown>).create = async (args: {
       data: Record<string, unknown>;
@@ -318,10 +352,18 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
       }));
 
     (prisma.company as unknown as Record<string, unknown>).findUnique = async (args: {
-      where: { id?: string; name?: string };
+      where: { id?: string; name?: string; tenant_id_name?: { name?: string } };
     }) => {
       if (args.where.id) return mockCompanies.find((c) => c.id === args.where.id) ?? null;
-      if (args.where.name) return mockCompanies.find((c) => c.name === args.where.name) ?? null;
+      const nm = args.where.name ?? args.where.tenant_id_name?.name;
+      if (nm) return mockCompanies.find((c) => c.name === nm) ?? null;
+      return null;
+    };
+    (prisma.company as unknown as Record<string, unknown>).findFirst = async (args: {
+      where: { id?: string; name?: string };
+    }) => {
+      if (args.where?.id) return mockCompanies.find((c) => c.id === args.where.id) ?? null;
+      if (args.where?.name) return mockCompanies.find((c) => c.name === args.where.name) ?? null;
       return null;
     };
 
@@ -381,19 +423,22 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
 
     (prisma.category as unknown as Record<string, unknown>).findFirst = async (args: {
       where?: {
-        id?: { not?: string };
+        id?: string | { not?: string };
         name?: { equals?: string; mode?: string };
       };
     }) => {
       const targetName = args?.where?.name?.equals?.toLowerCase();
-      const excludeId = args?.where?.id?.not;
-      return (
+      const exactId = typeof args?.where?.id === 'string' ? args.where.id : undefined;
+      const excludeId =
+        args?.where?.id && typeof args.where.id === 'object' ? args.where.id.not : undefined;
+      const found =
         mockCategories.find((c) => {
+          if (exactId && c.id !== exactId) return false;
           if (excludeId && c.id === excludeId) return false;
           if (targetName !== undefined && c.name.toLowerCase() !== targetName) return false;
           return true;
-        }) ?? null
-      );
+        }) ?? null;
+      return found ? { ...found, sizes: [...found.sizes] } : null;
     };
 
     (prisma.category as unknown as Record<string, unknown>).findUnique = async (args: {
@@ -457,8 +502,24 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
       const found = args.where.id ? mockProducts.find((p) => p.id === args.where.id) : undefined;
       return found ? hydrateProduct(found, activeOnly) : null;
     };
+    (prisma.product as unknown as Record<string, unknown>).findFirst = async (args: {
+      where: { id?: string };
+      include?: { variants?: { where?: { is_active?: boolean } } };
+    }) => {
+      const activeOnly = Boolean(args.include?.variants?.where?.is_active);
+      const found = args.where?.id ? mockProducts.find((p) => p.id === args.where.id) : undefined;
+      return found ? hydrateProduct(found, activeOnly) : null;
+    };
 
     (prisma.product as unknown as Record<string, unknown>).findUniqueOrThrow = async (args: {
+      where: { id: string };
+      include?: { variants?: { where?: { is_active?: boolean } } };
+    }) => {
+      const activeOnly = Boolean(args.include?.variants?.where?.is_active);
+      return hydrateProduct(mockProducts.find((p) => p.id === args.where.id)!, activeOnly);
+    };
+
+    (prisma.product as unknown as Record<string, unknown>).findFirstOrThrow = async (args: {
       where: { id: string };
       include?: { variants?: { where?: { is_active?: boolean } } };
     }) => {
@@ -657,10 +718,12 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
 
   after(async () => {
     prisma.user.findUnique = origUserFindUnique;
+    prisma.user.findFirst = origUserFindFirst;
     prisma.user.create = origUserCreate;
     prisma.user.delete = origUserDelete;
     prisma.party.findMany = origPartyFindMany;
     prisma.party.findUnique = origPartyFindUnique;
+    prisma.party.findFirst = origPartyFindFirst;
     prisma.party.create = origPartyCreate;
     prisma.party.update = origPartyUpdate;
     prisma.party.delete = origPartyDelete;
@@ -668,6 +731,7 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
     prisma.activityLog.count = origActivityCount;
     prisma.company.findMany = origCompanyFindMany;
     prisma.company.findUnique = origCompanyFindUnique;
+    prisma.company.findFirst = origCompanyFindFirst;
     prisma.company.create = origCompanyCreate;
     prisma.company.update = origCompanyUpdate;
     prisma.company.delete = origCompanyDelete;
@@ -678,6 +742,8 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
     prisma.category.update = origCategoryUpdate;
     prisma.product.findMany = origProductFindMany;
     prisma.product.findUnique = origProductFindUnique;
+    prisma.product.findFirst = origProductFindFirst;
+    prisma.product.findFirstOrThrow = origProductFindFirstOrThrow;
     prisma.product.findUniqueOrThrow = origProductFindUniqueOrThrow;
     prisma.product.create = origProductCreate;
     prisma.product.update = origProductUpdate;
@@ -1115,8 +1181,8 @@ describe('Module 3: Admin Companies, Categories, Products, Stock Updates & Accou
         owner_name: 'Amit Desai',
         mobile: '9822099887',
         gstin: '',
-        bill_address: 'Shivaji Peth, Kolhapur',
-        ship_address: 'Shivaji Peth, Kolhapur',
+        bill_address: 'Shivaji Peth, Pune',
+        ship_address: 'Shivaji Peth, Pune',
         state: 'Maharashtra',
       }),
     });

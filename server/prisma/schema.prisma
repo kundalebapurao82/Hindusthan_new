@@ -7,6 +7,12 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum TenantStatus {
+  TRIAL
+  ACTIVE
+  SUSPENDED
+}
+
 enum Role {
   SUPER_ADMIN
   ADMIN
@@ -44,8 +50,49 @@ enum CreditNoteStatus {
   CANCELLED
 }
 
+model Tenant {
+  id           String       @id @default(cuid())
+  slug         String       @unique
+  shop_name    String
+  owner_name   String
+  owner_mobile String?
+  owner_email  String?
+  plan         String       @default("FREE_TRIAL")
+  status       TenantStatus @default(TRIAL)
+  trial_ends_at DateTime?
+  created_at   DateTime     @default(now())
+  updated_at   DateTime     @updatedAt
+
+  users               User[]
+  otp_tokens          OtpToken[]
+  parties             Party[]
+  worker_profiles     WorkerProfile[]
+  shop_settings       ShopSettings?
+  companies           Company[]
+  categories          Category[]
+  products            Product[]
+  product_variants    ProductVariant[]
+  orders              Order[]
+  order_items         OrderItem[]
+  pending_order_items PendingOrderItem[]
+  sales_invoices      SalesInvoice[]
+  sales_invoice_items SalesInvoiceItem[]
+  payments            Payment[]
+  credit_notes        CreditNote[]
+  credit_note_items   CreditNoteItem[]
+  role_permissions    RolePermission[]
+  purchase_invoices   PurchaseInvoice[]
+  activity_logs       ActivityLog[]
+  notifications       Notification[]
+  uploaded_assets     UploadedAsset[]
+  backup_logs         BackupLog[]
+
+  @@map("tenants")
+}
+
 model User {
   id                String   @id @default(uuid())
+  tenant_id         String?
   username          String   @unique
   password_hash     String
   role              Role
@@ -56,6 +103,7 @@ model User {
   created_at        DateTime @default(now())
   updated_at        DateTime @updatedAt
 
+  tenant            Tenant?           @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   otp_tokens        OtpToken[]
   worker_profile    WorkerProfile?
   processed_orders  Order[]           @relation("ProcessedOrders")
@@ -65,12 +113,14 @@ model User {
   recorded_payments Payment[]         @relation("RecordedPayments")
   created_credits   CreditNote[]      @relation("CreatedCreditNotes")
 
+  @@index([tenant_id])
   @@index([mobile])
   @@map("users")
 }
 
 model OtpToken {
   id           String    @id @default(uuid())
+  tenant_id    String
   user_id      String
   otp_hash     String
   expires_at   DateTime
@@ -79,14 +129,17 @@ model OtpToken {
   used_at      DateTime?
   created_at   DateTime  @default(now())
 
-  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [user_id], references: [id], onDelete: Cascade)
 
+  @@index([tenant_id])
   @@index([user_id, created_at])
   @@map("otp_tokens")
 }
 
 model Party {
   id           String   @id @default(uuid())
+  tenant_id    String
   firm_name    String
   owner_name   String
   mobile       String
@@ -100,11 +153,13 @@ model Party {
   created_at   DateTime @default(now())
   updated_at   DateTime @updatedAt
 
+  tenant        Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   orders        Order[]
   pending_items PendingOrderItem[]
   payments      Payment[]
   credit_notes  CreditNote[]
 
+  @@index([tenant_id])
   @@index([firm_name])
   @@index([is_active])
   @@map("parties")
@@ -112,6 +167,7 @@ model Party {
 
 model WorkerProfile {
   id         String   @id @default(uuid())
+  tenant_id  String
   user_id    String   @unique
   full_name  String
   mobile     String
@@ -120,63 +176,78 @@ model WorkerProfile {
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
-  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [user_id], references: [id], onDelete: Cascade)
 
+  @@index([tenant_id])
   @@map("worker_profiles")
 }
 
 model ShopSettings {
-  id                 Int      @id @default(1)
-  firm_name          String   @default("M/S Hindustan-Brassiers")
-  logo_url           String?
-  address            String   @default("Shop No. 1, Station Road, Opp. Gurunanak Market, Gandhinagar (Kolhapur), Maharashtra")
-  state              String   @default("Maharashtra")
-  gstin              String   @default("27ABNPV4430D1ZJ")
-  email              String?
-  mobile             String?
-  payment_qr_url     String?
-  invoice_seq        Int      @default(401)
-  invoice_fy         String   @default("26-27")
-  terms_of_payment   String   @default("Immediate / UPI")
+  id                     String   @id @default(cuid())
+  tenant_id              String   @unique
+  firm_name              String   @default("My Wholesale Shop")
+  logo_url               String?
+  address                String   @default("")
+  state                  String   @default("Maharashtra")
+  gstin                  String   @default("")
+  email                  String?
+  mobile                 String?
+  payment_qr_url         String?
+  invoice_seq            Int      @default(0)
+  invoice_fy             String   @default("26-27")
+  terms_of_payment       String   @default("Immediate / UPI")
   // GST slab for garments: rate per piece <= threshold -> gst_rate_low, else gst_rate_high
-  gst_slab_threshold Decimal  @default(2500) @db.Decimal(10, 2)
-  gst_rate_low       Decimal  @default(5) @db.Decimal(5, 2)
-  gst_rate_high      Decimal  @default(18) @db.Decimal(5, 2)
+  gst_slab_threshold     Decimal  @default(2500) @db.Decimal(10, 2)
+  gst_rate_low           Decimal  @default(5) @db.Decimal(5, 2)
+  gst_rate_high          Decimal  @default(18) @db.Decimal(5, 2)
   credit_note_prefix     String   @default("CN")
   credit_note_seq        Int      @default(1)
   accounting_config_json Json?
   updated_at             DateTime @updatedAt
 
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  @@index([tenant_id])
   @@map("shop_settings")
 }
 
 model Company {
   id         String   @id @default(uuid())
-  name       String   @unique
+  tenant_id  String
+  name       String
   image_url  String?
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
+  tenant   Tenant    @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   products Product[]
 
+  @@unique([tenant_id, name])
+  @@index([tenant_id])
   @@map("companies")
 }
 
 model Category {
   id         String   @id @default(uuid())
-  name       String   @unique
+  tenant_id  String
+  name       String
   sizes      String[]
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
+  tenant        Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   products      Product[]
   invoice_items SalesInvoiceItem[]
 
+  @@unique([tenant_id, name])
+  @@index([tenant_id])
   @@map("categories")
 }
 
 model Product {
   id              String   @id @default(uuid())
+  tenant_id       String
   company_id      String
   category_id     String
   name            String
@@ -191,12 +262,14 @@ model Product {
   created_at      DateTime @default(now())
   updated_at      DateTime @updatedAt
 
+  tenant        Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   company       Company            @relation(fields: [company_id], references: [id], onDelete: Cascade)
   category      Category           @relation(fields: [category_id], references: [id])
   variants      ProductVariant[]
   invoice_items SalesInvoiceItem[]
 
-  @@unique([company_id, name])
+  @@unique([tenant_id, company_id, name])
+  @@index([tenant_id])
   @@index([company_id, category_id])
   @@index([name])
   @@map("products")
@@ -204,6 +277,7 @@ model Product {
 
 model ProductVariant {
   id          String   @id @default(uuid())
+  tenant_id   String
   product_id  String
   color       String
   size        String
@@ -212,12 +286,14 @@ model ProductVariant {
   created_at  DateTime @default(now())
   updated_at  DateTime @updatedAt
 
+  tenant        Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   product       Product            @relation(fields: [product_id], references: [id], onDelete: Cascade)
   order_items   OrderItem[]
   pending_items PendingOrderItem[]
   credit_items  CreditNoteItem[]
 
   @@unique([product_id, color, size])
+  @@index([tenant_id])
   @@index([product_id])
   @@index([product_id, is_active])
   @@index([color])
@@ -226,7 +302,8 @@ model ProductVariant {
 
 model Order {
   id              String      @id @default(uuid())
-  order_number    String      @unique
+  tenant_id       String
+  order_number    String
   party_id        String
   order_type      OrderType   @default(FRESH)
   parent_order_id String?
@@ -241,6 +318,7 @@ model Order {
   created_at      DateTime    @default(now())
   updated_at      DateTime    @updatedAt
 
+  tenant        Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   party         Party              @relation(fields: [party_id], references: [id])
   processor     User?              @relation("ProcessedOrders", fields: [processed_by], references: [id])
   parent_order  Order?             @relation("AdditionalOrders", fields: [parent_order_id], references: [id])
@@ -249,6 +327,8 @@ model Order {
   pending_items PendingOrderItem[]
   sales_invoice SalesInvoice?
 
+  @@unique([tenant_id, order_number])
+  @@index([tenant_id])
   @@index([party_id, status])
   @@index([status, created_at])
   @@index([parent_order_id])
@@ -257,6 +337,7 @@ model Order {
 
 model OrderItem {
   id              String   @id @default(uuid())
+  tenant_id       String
   order_id        String
   variant_id      String
   ordered_packs   Int
@@ -270,9 +351,11 @@ model OrderItem {
   line_amount     Decimal? @db.Decimal(12, 2)
   created_at      DateTime @default(now())
 
+  tenant  Tenant         @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   order   Order          @relation(fields: [order_id], references: [id], onDelete: Cascade)
   variant ProductVariant @relation(fields: [variant_id], references: [id])
 
+  @@index([tenant_id])
   @@index([order_id])
   @@index([variant_id])
   @@map("order_items")
@@ -280,16 +363,19 @@ model OrderItem {
 
 model PendingOrderItem {
   id                String   @id @default(uuid())
+  tenant_id         String
   order_id          String
   party_id          String
   variant_id        String
   unfulfilled_packs Int
   created_at        DateTime @default(now())
 
+  tenant  Tenant         @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   order   Order          @relation(fields: [order_id], references: [id], onDelete: Cascade)
   party   Party          @relation(fields: [party_id], references: [id])
   variant ProductVariant @relation(fields: [variant_id], references: [id])
 
+  @@index([tenant_id])
   @@index([party_id])
   @@index([order_id])
   @@index([variant_id])
@@ -298,7 +384,8 @@ model PendingOrderItem {
 
 model SalesInvoice {
   id                  String   @id @default(uuid())
-  invoice_no          String   @unique
+  tenant_id           String
+  invoice_no          String
   order_id            String   @unique
   snapshot_json       Json
   tax_type            TaxType
@@ -325,11 +412,14 @@ model SalesInvoice {
   created_by          String?
   created_at          DateTime @default(now())
 
+  tenant       Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   order        Order              @relation(fields: [order_id], references: [id])
   items        SalesInvoiceItem[]
   payments     Payment[]
   credit_notes CreditNote[]
 
+  @@unique([tenant_id, invoice_no])
+  @@index([tenant_id])
   @@index([created_at])
   @@index([tax_type])
   @@map("sales_invoices")
@@ -337,6 +427,7 @@ model SalesInvoice {
 
 model SalesInvoiceItem {
   id                   String   @id @default(uuid())
+  tenant_id            String
   invoice_id           String
   order_item_id        String?
   product_id           String?
@@ -363,11 +454,13 @@ model SalesInvoiceItem {
   line_total           Decimal  @db.Decimal(12, 2)
   created_at           DateTime @default(now())
 
+  tenant            Tenant           @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   invoice           SalesInvoice     @relation(fields: [invoice_id], references: [id], onDelete: Cascade)
   product           Product?         @relation(fields: [product_id], references: [id], onDelete: SetNull)
   category          Category?        @relation(fields: [category_id], references: [id], onDelete: SetNull)
   credit_note_items CreditNoteItem[]
 
+  @@index([tenant_id])
   @@index([invoice_id])
   @@index([product_id])
   @@index([category_id])
@@ -376,6 +469,7 @@ model SalesInvoiceItem {
 
 model Payment {
   id         String   @id @default(uuid())
+  tenant_id  String
   invoice_id String?
   party_id   String
   amount     Decimal  @db.Decimal(12, 2)
@@ -386,10 +480,12 @@ model Payment {
   created_by String
   created_at DateTime @default(now())
 
+  tenant  Tenant        @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   invoice SalesInvoice? @relation(fields: [invoice_id], references: [id])
   party   Party         @relation(fields: [party_id], references: [id])
   creator User          @relation("RecordedPayments", fields: [created_by], references: [id])
 
+  @@index([tenant_id])
   @@index([invoice_id])
   @@index([party_id, paid_at])
   @@index([paid_at])
@@ -398,7 +494,8 @@ model Payment {
 
 model CreditNote {
   id              String           @id @default(uuid())
-  credit_note_no  String           @unique
+  tenant_id       String
+  credit_note_no  String
   invoice_id      String?
   party_id        String
   note_date       DateTime         @default(now())
@@ -423,11 +520,14 @@ model CreditNote {
   created_at      DateTime         @default(now())
   updated_at      DateTime         @updatedAt
 
+  tenant  Tenant           @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   invoice SalesInvoice?    @relation(fields: [invoice_id], references: [id], onDelete: Restrict)
   party   Party            @relation(fields: [party_id], references: [id])
   creator User             @relation("CreatedCreditNotes", fields: [created_by], references: [id])
   items   CreditNoteItem[]
 
+  @@unique([tenant_id, credit_note_no])
+  @@index([tenant_id])
   @@index([invoice_id])
   @@index([party_id, note_date])
   @@index([note_date])
@@ -436,6 +536,7 @@ model CreditNote {
 
 model CreditNoteItem {
   id              String   @id @default(uuid())
+  tenant_id       String
   credit_note_id  String
   invoice_item_id String?
   variant_id      String?
@@ -450,10 +551,12 @@ model CreditNoteItem {
   igst_amount     Decimal  @default(0) @db.Decimal(12, 2)
   line_total      Decimal  @db.Decimal(12, 2)
 
+  tenant       Tenant            @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   credit_note  CreditNote        @relation(fields: [credit_note_id], references: [id], onDelete: Cascade)
   invoice_item SalesInvoiceItem? @relation(fields: [invoice_item_id], references: [id], onDelete: Restrict)
   variant      ProductVariant?   @relation(fields: [variant_id], references: [id], onDelete: SetNull)
 
+  @@index([tenant_id])
   @@index([credit_note_id])
   @@index([invoice_item_id])
   @@index([variant_id])
@@ -461,18 +564,23 @@ model CreditNoteItem {
 }
 
 model RolePermission {
+  tenant_id  String
   role       Role
   permission String
   allowed    Boolean
   updated_by String?
   updated_at DateTime @updatedAt
 
-  @@id([role, permission])
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  @@id([tenant_id, role, permission])
+  @@index([tenant_id])
   @@map("role_permissions")
 }
 
 model PurchaseInvoice {
   id            String   @id @default(uuid())
+  tenant_id     String
   supplier_name String
   invoice_no    String
   invoice_date  DateTime
@@ -481,8 +589,10 @@ model PurchaseInvoice {
   created_by    String?
   created_at    DateTime @default(now())
 
-  creator User? @relation("CreatedPurchaseInvoices", fields: [created_by], references: [id])
+  tenant  Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  creator User?  @relation("CreatedPurchaseInvoices", fields: [created_by], references: [id])
 
+  @@index([tenant_id])
   @@index([invoice_no])
   @@index([supplier_name])
   @@map("purchase_invoices")
@@ -490,6 +600,7 @@ model PurchaseInvoice {
 
 model ActivityLog {
   id           String   @id @default(uuid())
+  tenant_id    String
   actor_id     String
   action_type  String
   entity_type  String?
@@ -497,8 +608,10 @@ model ActivityLog {
   details_json Json?
   timestamp    DateTime @default(now())
 
-  actor User @relation(fields: [actor_id], references: [id])
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  actor  User   @relation(fields: [actor_id], references: [id])
 
+  @@index([tenant_id])
   @@index([actor_id, timestamp])
   @@index([timestamp])
   @@map("activity_logs")
@@ -506,6 +619,7 @@ model ActivityLog {
 
 model Notification {
   id          String   @id @default(uuid())
+  tenant_id   String
   user_id     String
   type        String
   title       String
@@ -515,8 +629,10 @@ model Notification {
   is_read     Boolean  @default(false)
   created_at  DateTime @default(now())
 
-  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [user_id], references: [id], onDelete: Cascade)
 
+  @@index([tenant_id])
   @@index([user_id, is_read, created_at])
   @@index([user_id, created_at])
   @@map("notifications")
@@ -524,23 +640,31 @@ model Notification {
 
 model UploadedAsset {
   id         String   @id @default(uuid())
+  tenant_id  String
   folder     String
   filename   String
   mime_type  String
   data       Bytes
   created_at DateTime @default(now())
 
-  @@unique([folder, filename])
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  @@unique([tenant_id, folder, filename])
+  @@index([tenant_id])
   @@map("uploaded_assets")
 }
 
 model BackupLog {
   id         String   @id @default(uuid())
+  tenant_id  String
   type       String
   status     String
   message    String
   created_at DateTime @default(now())
 
+  tenant Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+
+  @@index([tenant_id])
   @@index([created_at])
   @@map("backup_logs")
 }

@@ -20,7 +20,7 @@ const envSchema = z
     DATABASE_URL: z
       .string()
       .min(1)
-      .default('postgresql://postgres:password@localhost:5432/hindustan_b2b'),
+      .default('postgresql://postgres:password@localhost:5432/wholesale_b2b'),
     SUPABASE_BACKUP_DATABASE_URL: z
       .string()
       .trim()

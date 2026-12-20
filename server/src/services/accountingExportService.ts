@@ -494,8 +494,9 @@ export async function buildPartyMasterSheet(
 
   const where: Prisma.PartyWhereInput =
     filters.partyScope === 'active_in_period'
-      ? { id: { in: [...periodPartyIds] } }
+      ? { tenant_id: ds.tenantId, id: { in: [...periodPartyIds] } }
       : {
+          tenant_id: ds.tenantId,
           is_active: true,
           ...(filters.partyId ? { id: filters.partyId } : {}),
         };
@@ -567,7 +568,7 @@ export async function buildReconciliationSheets(
 
   if (involvedIds.size > 0) {
     const partyRows = await prisma.party.findMany({
-      where: { id: { in: [...involvedIds] } },
+      where: { id: { in: [...involvedIds] }, tenant_id: ds.tenantId },
       select: { id: true, firm_name: true, owner_name: true, mobile: true, state: true, gstin: true },
     });
     for (const p of partyRows) {
@@ -884,6 +885,7 @@ export async function buildReconciliationSheets(
   // Sheet 3: Outstanding_Ageing (cumulative up to ds.period.to)
   const asOfMs = istMidnightFromYmd(ds.period.toDate);
   const partyWhereFilter: Prisma.SalesInvoiceWhereInput = {
+    tenant_id: ds.tenantId,
     created_at: { lt: ds.period.to },
     ...(filters.partyId ? { order: { party_id: filters.partyId } } : {}),
     ...(filters.supplyType === 'INTRA'
@@ -910,6 +912,7 @@ export async function buildReconciliationSheets(
     }),
     prisma.payment.findMany({
       where: {
+        tenant_id: ds.tenantId,
         paid_at: { lt: ds.period.to },
         ...(filters.partyId ? { party_id: filters.partyId } : {}),
       },
@@ -917,6 +920,7 @@ export async function buildReconciliationSheets(
     }),
     prisma.creditNote.findMany({
       where: {
+        tenant_id: ds.tenantId,
         note_date: { lt: ds.period.to },
         status: CreditNoteStatus.ACTIVE,
         ...(filters.partyId ? { party_id: filters.partyId } : {}),
@@ -1056,7 +1060,7 @@ export async function buildClosingStockSheet(ds: LoadedAccountingDataset): Promi
   ];
 
   const variants = await prisma.productVariant.findMany({
-    where: { is_active: true },
+    where: { tenant_id: ds.tenantId, is_active: true },
     include: {
       product: {
         include: {
@@ -1674,9 +1678,12 @@ function appendStyledSheet(wb: ExcelJS.Workbook, spec: TableSheetSpec) {
   });
 }
 
-async function workbookBuffer(sheets: TableSheetSpec[]): Promise<Buffer> {
+async function workbookBuffer(
+  sheets: TableSheetSpec[],
+  creator = 'Wholesale Billing & GST Portal'
+): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'M/S Hindustan-Brassiers B2B';
+  wb.creator = creator;
   wb.created = new Date();
   for (const sheet of sheets) {
     appendStyledSheet(wb, sheet);
@@ -1838,8 +1845,8 @@ function selectPdfColumns(columns: ColumnMeta[]): ColumnMeta[] {
 
 // ---------- Public Service Entrypoints ----------
 
-export async function getAccountingOverview(filters: AccountingFilterInput) {
-  const ds = await loadAccountingDataset(filters);
+export async function getAccountingOverview(tenantId: string, filters: AccountingFilterInput) {
+  const ds = await loadAccountingDataset(tenantId, filters);
 
   let salesTotalP = 0,
     salesTaxP = 0;
@@ -1865,11 +1872,12 @@ export async function getAccountingOverview(filters: AccountingFilterInput) {
 
   const [allParties, closingStockVariants] = await Promise.all([
     prisma.party.findMany({
+      where: { tenant_id: tenantId },
       select: { id: true, firm_name: true, is_active: true },
       orderBy: { firm_name: 'asc' },
     }),
     prisma.productVariant.findMany({
-      where: { is_active: true },
+      where: { tenant_id: tenantId, is_active: true },
       select: {
         stock_packs: true,
         product: {
@@ -1983,10 +1991,11 @@ async function resolveSheetsForReport(
 }
 
 export async function previewAccountingReport(
+  tenantId: string,
   reportKey: AccountingReportKey,
   filters: AccountingFilterInput
 ) {
-  const ds = await loadAccountingDataset(filters);
+  const ds = await loadAccountingDataset(tenantId, filters);
   const { sheets, title } = await resolveSheetsForReport(reportKey, ds, filters);
   const sheet = sheets[0];
   const totalRows = sheet.rows.length;
@@ -2011,10 +2020,11 @@ export async function previewAccountingReport(
 }
 
 export async function exportAccountingReportBuffer(
+  tenantId: string,
   reportKey: AccountingReportKey,
   filters: AccountingFilterInput
 ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
-  const ds = await loadAccountingDataset(filters);
+  const ds = await loadAccountingDataset(tenantId, filters);
   const { sheets, fileBase, title } = await resolveSheetsForReport(reportKey, ds, filters);
 
   if (filters.format === 'pdf') {
@@ -2032,7 +2042,7 @@ export async function exportAccountingReportBuffer(
     };
   }
 
-  const buffer = await workbookBuffer(sheets);
+  const buffer = await workbookBuffer(sheets, ds.seller.firmName);
   return {
     buffer,
     filename: `${fileBase}.xlsx`,
@@ -2071,9 +2081,10 @@ function buildAccountingGuideText(ds: LoadedAccountingDataset, preset: SoftwareP
 }
 
 export async function exportCompleteAccountingZip(
+  tenantId: string,
   filters: AccountingFilterInput
 ): Promise<{ buffer: Buffer; filename: string }> {
-  const ds = await loadAccountingDataset(filters);
+  const ds = await loadAccountingDataset(tenantId, filters);
   const periodSlug = `${ds.period.fromDate}_to_${ds.period.toDate}`;
 
   const [partyMasterSheet, reconciliationSheets, closingStockSheet] = await Promise.all([
@@ -2092,7 +2103,7 @@ export async function exportCompleteAccountingZip(
     { name: `GSTR1_GSTR3B_Pack_${periodSlug}.xlsx`, sheets: buildGstr1Sheets(ds) },
   ];
 
-  const buffers = await Promise.all(files.map((f) => workbookBuffer(f.sheets)));
+  const buffers = await Promise.all(files.map((f) => workbookBuffer(f.sheets, ds.seller.firmName)));
   const readmeText = buildAccountingGuideText(ds, ds.preset);
 
   const zipBuffer = await new Promise<Buffer>((resolve, reject) => {
@@ -2116,8 +2127,11 @@ export async function exportCompleteAccountingZip(
     void archive.finalize();
   });
 
+  const safeFirm =
+    ds.seller.firmName.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'Wholesale_Shop';
+
   return {
     buffer: zipBuffer,
-    filename: `Hindustan_Brassiers_Accounting_Pack_${periodSlug}_${ds.preset}.zip`,
+    filename: `${safeFirm}_Accounting_Pack_${periodSlug}_${ds.preset}.zip`,
   };
 }

@@ -15,6 +15,8 @@ import {
   RankedBars,
   fmtRupees,
 } from '../../components/charts/Charts';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { CardGridSkeleton } from '../../components/ui/Skeleton';
 
 interface Bucket {
   key: string;
@@ -67,22 +69,24 @@ export function GraphReportsPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2">
-        <BarChart3 className="w-5 h-5 text-amberB2B" />
-        <div>
-          <h2 className="text-lg font-bold text-navy">Graph Reports</h2>
-          {data && <p className="text-[11px] text-slate-500">{data.range.label} • {data.range.from} to {data.range.to}</p>}
-        </div>
-      </div>
+      <PageHeader
+        icon={BarChart3}
+        title="Graph Reports"
+        subtitle={
+          data
+            ? `${data.range.label} • ${data.range.from} to ${data.range.to}`
+            : 'Visual trends for daily sales, monthly GST, top products, and top parties'
+        }
+      />
 
       <ReportFilterBar value={filters} onChange={setFilters} />
 
       {error ? (
-        <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
+        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
           {error instanceof ApiError ? error.message : 'Unable to load charts'}
         </div>
       ) : isLoading || !data ? (
-        query !== null && <div className="py-10 text-center text-sm text-slate-500">Loading charts…</div>
+        query !== null && <CardGridSkeleton count={4} colsClass="grid-cols-1 xl:grid-cols-2" />
       ) : (
         <div className={`grid grid-cols-1 xl:grid-cols-2 gap-4 ${isFetching ? 'opacity-70' : ''}`}>
           <ChartCard

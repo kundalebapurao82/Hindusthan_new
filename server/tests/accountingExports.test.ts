@@ -290,8 +290,8 @@ describe('Accounting & GST Exports (Universal / Miracle / Tally / GSTR-1 & 3B)',
       mobile: '9822001122',
       email: 'mahalaxmi@example.com',
       gstin: '27ABCDE1234F1Z5',
-      bill_address: 'Shop 4, Main Road, Kolhapur',
-      ship_address: 'Shop 4, Main Road, Kolhapur',
+      bill_address: 'Shop 4, Main Road, Pune',
+      ship_address: 'Shop 4, Main Road, Pune',
       state: 'Maharashtra',
       is_active: true,
     },
@@ -345,14 +345,16 @@ describe('Accounting & GST Exports (Universal / Miracle / Tally / GSTR-1 & 3B)',
   };
 
   before(async () => {
+    const TENANT_ID = 'tenant-1';
     invalidatePermissionCache();
 
     (prisma.user as unknown as Record<string, unknown>).findUnique = async ({ where }: { where: { id?: string } }) => {
+      const tenant = { id: TENANT_ID, slug: 'shree-laxmi', shop_name: 'Shree Laxmi Garments', status: 'ACTIVE', plan: 'FREE_TRIAL', trial_ends_at: null, shop_settings: null };
       if (where.id === ADMIN_ID) {
-        return { id: ADMIN_ID, username: 'admin', role: Role.ADMIN, profile_completed: true, is_active: true, token_version: 0 };
+        return { id: ADMIN_ID, tenant_id: TENANT_ID, tenant, username: 'admin', role: Role.ADMIN, profile_completed: true, is_active: true, token_version: 0 };
       }
       if (where.id === WORKER_ID) {
-        return { id: WORKER_ID, username: 'worker', role: Role.WORKER, profile_completed: true, is_active: true, token_version: 0 };
+        return { id: WORKER_ID, tenant_id: TENANT_ID, tenant, username: 'worker', role: Role.WORKER, profile_completed: true, is_active: true, token_version: 0 };
       }
       return null;
     };
@@ -360,11 +362,12 @@ describe('Accounting & GST Exports (Universal / Miracle / Tally / GSTR-1 & 3B)',
     (prisma.rolePermission as unknown as Record<string, unknown>).findMany = async () => [];
 
     (prisma.shopSettings as unknown as Record<string, unknown>).findUnique = async () => ({
-      id: 1,
-      firm_name: 'M/S Hindustan-Brassiers',
-      address: 'Gandhinagar, Kolhapur',
+      id: 'settings-1',
+      tenant_id: TENANT_ID,
+      firm_name: 'Shree Laxmi Garments',
+      address: 'Textile Market, Pune',
       state: 'Maharashtra',
-      gstin: '27ABNPV4430D1ZJ',
+      gstin: '27ABCDE1234F1Z5',
       gst_slab_threshold: 2500,
       gst_rate_low: 5,
       gst_rate_high: 18,
@@ -373,7 +376,7 @@ describe('Accounting & GST Exports (Universal / Miracle / Tally / GSTR-1 & 3B)',
 
     (prisma.shopSettings as unknown as Record<string, unknown>).upsert = async ({ update }: { update: { accounting_config_json?: unknown } }) => {
       savedAccountingConfig = update.accounting_config_json ?? null;
-      return { id: 1, accounting_config_json: savedAccountingConfig };
+      return { id: 'settings-1', tenant_id: TENANT_ID, accounting_config_json: savedAccountingConfig };
     };
 
     (prisma.salesInvoice as unknown as Record<string, unknown>).findMany = async () => [b2bInvoice];
@@ -420,14 +423,14 @@ describe('Accounting & GST Exports (Universal / Miracle / Tally / GSTR-1 & 3B)',
       to: '2026-12-31',
     });
 
-    const overview = await getAccountingOverview(filters);
+    const overview = await getAccountingOverview('tenant-1', filters);
 
     // 1. Pre-export validator catches invalid GSTIN and missing HSN
     assert.ok(overview.warnings.some((w) => w.code === 'INVALID_GSTIN'));
     assert.ok(overview.warnings.some((w) => w.code === 'MISSING_HSN'));
 
     // 2. Sales Vouchers (bill_wise) sums Row_Net_Amount to exact grand_total (zero penny drift)
-    const salesPreview = await previewAccountingReport('sales-vouchers', filters);
+    const salesPreview = await previewAccountingReport('tenant-1', 'sales-vouchers', filters);
     assert.equal(salesPreview.rows.length, 2); // 5% slab row + 18% slab row
     const sumRowNetPaise = salesPreview.rows.reduce(
       (s, r) => s + Math.round(Number(r.Row_Net_Amount) * 100),
@@ -438,7 +441,7 @@ describe('Accounting & GST Exports (Universal / Miracle / Tally / GSTR-1 & 3B)',
     assert.equal(salesPreview.rows[1].Round_Off, 0);
 
     // 3. Reconciliation: Closing_Outstanding_Dr === Net_Sales - Active_CreditNotes - Payments
-    const reconPreview = await previewAccountingReport('reconciliation', filters);
+    const reconPreview = await previewAccountingReport('tenant-1', 'reconciliation', filters);
     const partySummary = reconPreview.rows.find((r) => r.Party_Name === 'Mahalaxmi Traders');
     assert.ok(partySummary);
     const expectedNetBilled = Number((billSummary.grand_total - 420).toFixed(2));
@@ -461,7 +464,7 @@ describe('Accounting & GST Exports (Universal / Miracle / Tally / GSTR-1 & 3B)',
     });
 
     // GSTR-1 8-sheet workbook check
-    const gstrExp = await exportAccountingReportBuffer('gstr1-summary', baseFilters);
+    const gstrExp = await exportAccountingReportBuffer('tenant-1', 'gstr1-summary', baseFilters);
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(gstrExp.buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
     const sheetNames = wb.worksheets.map((w) => w.name);
@@ -491,22 +494,22 @@ describe('Accounting & GST Exports (Universal / Miracle / Tally / GSTR-1 & 3B)',
     assert.equal(b2bWs.getRow(2).getCell(3).value, '401/26-27');
 
     // PDF export check
-    const pdfExp = await exportAccountingReportBuffer('sales-vouchers', {
+    const pdfExp = await exportAccountingReportBuffer('tenant-1', 'sales-vouchers', {
       ...baseFilters,
       format: 'pdf',
     });
     assert.equal(pdfExp.buffer.subarray(0, 4).toString(), '%PDF');
 
     // Complete ZIP pack check
-    const zipExp = await exportCompleteAccountingZip(baseFilters);
+    const zipExp = await exportCompleteAccountingZip('tenant-1', baseFilters);
     assert.equal(zipExp.buffer[0], 0x50); // 'P'
     assert.equal(zipExp.buffer[1], 0x4b); // 'K'
     assert.ok(zipExp.filename.endsWith('.zip'));
   });
 
   it('enforces RBAC permissions and streams downloads via /api/accounting HTTP routes', async () => {
-    const adminCookie = `${AUTH_COOKIE_NAME}=${signAuthToken({ sub: ADMIN_ID, role: Role.ADMIN, tv: 0 })}`;
-    const workerCookie = `${AUTH_COOKIE_NAME}=${signAuthToken({ sub: WORKER_ID, role: Role.WORKER, tv: 0 })}`;
+    const adminCookie = `${AUTH_COOKIE_NAME}=${signAuthToken({ sub: ADMIN_ID, role: Role.ADMIN, tv: 0, tid: 'tenant-1' })}`;
+    const workerCookie = `${AUTH_COOKIE_NAME}=${signAuthToken({ sub: WORKER_ID, role: Role.WORKER, tv: 0, tid: 'tenant-1' })}`;
 
     const unauth = await fetch(`${baseUrl}/api/accounting/overview`);
     assert.equal(unauth.status, 401);

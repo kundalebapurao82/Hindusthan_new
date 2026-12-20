@@ -4,25 +4,34 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import {
+  ArrowRight,
+  BadgeIndianRupee,
   Building2,
-  ClipboardCheck,
-  FileText,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
   KeyRound,
   Layers,
   Lock,
   LogIn,
   MapPin,
-  Package,
+  PackageCheck,
+  Phone,
+  QrCode,
   ShieldCheck,
-  ShoppingBag,
+  Sparkles,
+  Store,
+  Truck,
   User,
   X,
 } from 'lucide-react';
-import { LayoutHeader } from '../components/LayoutHeader';
-import hindustanLogo from '../assets/hindustan-logo.jpg';
+import { BrandMark } from '../components/BrandMark';
 import { useBackClose } from '../hooks/useBackClose';
 import { ApiError, apiFetch } from '../lib/api';
-import { FIRM_INFO, homePathFor } from '../lib/constants';
+import { APP_FALLBACK_TITLE, APP_NAME } from '../lib/brand';
+import { homePathFor } from '../lib/constants';
+import { INDIAN_STATES } from '../lib/indianStates';
 import { useAuthStore } from '../stores/authStore';
 import type { AuthUser } from '../types/auth';
 
@@ -31,33 +40,129 @@ const loginFormSchema = z.object({
   password: z.string().min(1, 'Password is required'),
 });
 
+const registerShopFormSchema = z.object({
+  shopName: z.string().trim().min(2, 'Shop name is required (min 2 characters)'),
+  ownerName: z.string().trim().min(2, 'Owner name is required'),
+  username: z
+    .string()
+    .trim()
+    .min(3, 'Username must be at least 3 characters')
+    .regex(/^[a-zA-Z0-9_.-]+$/, 'Use letters, numbers, dots, underscores, or hyphens only'),
+  password: z.string().min(6, 'Password must be at least 6 characters'),
+  mobile: z
+    .string()
+    .trim()
+    .regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
+  state: z.string().trim().min(2, 'Select your shop state'),
+  gstin: z
+    .string()
+    .trim()
+    .optional()
+    .refine(
+      (v) => !v || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i.test(v),
+      'Enter a valid 15-character GSTIN or leave blank'
+    ),
+  address: z.string().trim().optional(),
+});
+
 type LoginFormValues = z.infer<typeof loginFormSchema>;
+type RegisterShopValues = z.infer<typeof registerShopFormSchema>;
+
+const FEATURE_TILES = [
+  {
+    title: 'Size & Color Pack Billing',
+    description: 'Bill in 6/12/24-piece packs with live variant stock checks.',
+    icon: Layers,
+    badgeClass: 'bg-orange-50 text-[#C2410C] ring-orange-200/60',
+  },
+  {
+    title: 'GST Invoices & UPI QR',
+    description: 'Generate CGST/SGST or IGST A4 PDFs with scannable payment QR.',
+    icon: QrCode,
+    badgeClass: 'bg-indigo-50 text-[#1E3A5F] ring-indigo-200/60',
+  },
+  {
+    title: 'Orders, Pending & Dispatch',
+    description: 'Move bills cleanly from To Bill to Billed and Dispatched.',
+    icon: Truck,
+    badgeClass: 'bg-emerald-50 text-emerald-700 ring-emerald-200/60',
+  },
+  {
+    title: 'Party Ledgers & Credit Notes',
+    description: 'Track retailer balances, receipts, and GST sales returns effortlessly.',
+    icon: BadgeIndianRupee,
+    badgeClass: 'bg-violet-50 text-violet-700 ring-violet-200/60',
+  },
+  {
+    title: '1-Click Accounting & GST Pack',
+    description: 'Export ready-to-import files for Miracle, Tally, BUSY, and Zoho.',
+    icon: FileSpreadsheet,
+    badgeClass: 'bg-sky-50 text-sky-700 ring-sky-200/60',
+  },
+  {
+    title: 'Staff Access & Audit Logs',
+    description: 'Separate Admin and Worker permissions with complete activity tracking.',
+    icon: ShieldCheck,
+    badgeClass: 'bg-amber-50 text-amber-700 ring-amber-200/60',
+  },
+] as const;
+
+const HOW_IT_WORKS = [
+  {
+    step: '1',
+    title: 'Create Your Shop',
+    text: 'Register your wholesale shop, state, and GSTIN in under a minute.',
+  },
+  {
+    step: '2',
+    title: 'Add Brands & Stock',
+    text: 'Set up garment brands, categories, colors, and pack sizes.',
+  },
+  {
+    step: '3',
+    title: 'Bill & Export to CA',
+    text: 'Print GST invoices on counter and download monthly CA packs.',
+  },
+] as const;
 
 export function LoginPage() {
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const initialized = useAuthStore((s) => s.initialized);
   const setUser = useAuthStore((s) => s.setUser);
-  const [serverError, setServerError] = useState<string | null>(null);
+
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [registerModalOpen, setRegisterModalOpen] = useState(false);
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [showRegPassword, setShowRegPassword] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [registerError, setRegisterError] = useState<string | null>(null);
 
   useBackClose(loginModalOpen, () => setLoginModalOpen(false));
+  useBackClose(registerModalOpen, () => setRegisterModalOpen(false));
 
   useEffect(() => {
-    if (!loginModalOpen) return;
+    const anyOpen = loginModalOpen || registerModalOpen;
+    if (!anyOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLoginModalOpen(false);
+      if (e.key === 'Escape') {
+        setLoginModalOpen(false);
+        setRegisterModalOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [loginModalOpen]);
+  }, [loginModalOpen, registerModalOpen]);
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors, isSubmitting },
-  } = useForm<LoginFormValues>({
+  const loginForm = useForm<LoginFormValues>({
     resolver: zodResolver(loginFormSchema),
+  });
+
+  const registerForm = useForm<RegisterShopValues>({
+    resolver: zodResolver(registerShopFormSchema),
+    defaultValues: {
+      state: 'Maharashtra',
+    },
   });
 
   if (initialized && user) {
@@ -68,12 +173,19 @@ export function LoginPage() {
   }
 
   const openLoginModal = () => {
-    setServerError(null);
+    setLoginError(null);
+    setRegisterModalOpen(false);
     setLoginModalOpen(true);
   };
 
-  const onSubmit = async (values: LoginFormValues) => {
-    setServerError(null);
+  const openRegisterModal = () => {
+    setRegisterError(null);
+    setLoginModalOpen(false);
+    setRegisterModalOpen(true);
+  };
+
+  const onLoginSubmit = async (values: LoginFormValues) => {
+    setLoginError(null);
     try {
       const res = await apiFetch<{ user: AuthUser }>('/api/auth/login', {
         method: 'POST',
@@ -87,308 +199,624 @@ export function LoginPage() {
       }
       navigate(homePathFor(res.user.role), { replace: true });
     } catch (err) {
-      setServerError(err instanceof ApiError ? err.message : 'Unable to sign in');
+      setLoginError(err instanceof ApiError ? err.message : 'Unable to sign in');
+    }
+  };
+
+  const onRegisterSubmit = async (values: RegisterShopValues) => {
+    setRegisterError(null);
+    try {
+      const res = await apiFetch<{ user: AuthUser }>('/api/auth/register-shop', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...values,
+          gstin: values.gstin?.trim().toUpperCase() || undefined,
+          address: values.address?.trim() || undefined,
+        }),
+      });
+      setUser(res.user);
+      setRegisterModalOpen(false);
+      navigate(homePathFor(res.user.role), { replace: true });
+    } catch (err) {
+      setRegisterError(err instanceof ApiError ? err.message : 'Unable to create shop workspace');
     }
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      <LayoutHeader
-        homeTo="/login"
-        rightSlot={
-          <button
-            type="button"
-            onClick={openLoginModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg bg-amberB2B hover:bg-amberB2B-dark text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer"
-          >
-            <LogIn className="w-4 h-4 shrink-0" />
-            <span>Login</span>
-          </button>
-        }
-      />
+    <div className="min-h-screen bg-[#F8F9FB] text-slate-900 flex flex-col">
+      {/* Sticky Navbar */}
+      <header className="sticky top-0 z-40 h-16 bg-white/95 backdrop-blur border-b border-slate-200/80">
+        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+          <Link to="/" className="inline-flex items-center gap-2.5 focus:outline-none">
+            <BrandMark showFallbackTitle />
+          </Link>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6 sm:space-y-8">
-        {/* Hero Overview Card */}
-        <section className="bg-gradient-to-br from-[#1B2A4A] via-[#1B2A4A] to-[#263C68] text-white rounded-2xl p-6 sm:p-10 shadow-md border border-navy/20">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
-            <div className="max-w-2xl space-y-4 order-2 sm:order-1">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] sm:text-xs font-semibold text-amber-300">
-                <Building2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Wholesale, Distributor &amp; Trader • Kolhapur, Maharashtra</span>
+          <nav className="flex items-center gap-2 sm:gap-3">
+            <a
+              href="#features"
+              className="hidden sm:inline-flex items-center px-3 py-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors"
+            >
+              Features
+            </a>
+            <button
+              type="button"
+              onClick={openLoginModal}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors"
+            >
+              <LogIn className="h-4 w-4" />
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={openRegisterModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors"
+            >
+              Start Free
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      <main className="flex-1">
+        {/* Hero Section */}
+        <section className="max-w-6xl mx-auto px-4 sm:px-6 pt-10 pb-14 lg:pt-16 lg:pb-20">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-8 items-center">
+            {/* Left Copy */}
+            <div className="lg:col-span-6 space-y-6">
+              <div className="inline-flex items-center gap-2 rounded-full border border-orange-200 bg-orange-50/90 px-3.5 py-1.5 text-xs font-semibold text-[#C2410C]">
+                <Sparkles className="h-3.5 w-3.5" />
+                Built for Cloth &amp; Garment Wholesalers
               </div>
 
-              <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight leading-tight">
-                {FIRM_INFO.name}
+              <h1 className="font-display text-3xl sm:text-4xl lg:text-[42px] font-extrabold tracking-tight text-slate-900 leading-[1.15]">
+                Simple Wholesale Billing, Stock &amp; GST.
               </h1>
 
-              <p className="text-sm sm:text-base text-slate-200 leading-relaxed">
-                Trusted wholesale supplier and distributor of ladies undergarments, brassieres,
-                lingerie, leggings, and hosiery apparel located in Gandhinagar&apos;s wholesale
-                textile market in Kolhapur-serving retail counters across Maharashtra & Karnataka.
+              <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
+                Manage size-color packs, party ledgers, GST bills, and 1-click CA exports.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
                   type="button"
-                  onClick={openLoginModal}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[44px] rounded-xl bg-amberB2B hover:bg-amberB2B-dark text-white text-sm font-bold shadow-sm transition-colors cursor-pointer"
+                  onClick={openRegisterModal}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors"
                 >
-                  <LogIn className="w-4 h-4" />
-                  Portal Login
+                  Create Your Shop
+                  <ArrowRight className="h-4 w-4" />
                 </button>
+                <button
+                  type="button"
+                  onClick={openLoginModal}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-5 py-3 text-sm font-semibold text-slate-700 transition-colors"
+                >
+                  <LogIn className="h-4 w-4" />
+                  Sign In
+                </button>
+              </div>
 
-                <div className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/15 text-xs text-slate-100">
-                  <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0" />
-                  <span>
-                    GSTIN: <strong className="font-mono">{FIRM_INFO.gstin}</strong>
+              <div className="flex flex-wrap items-center gap-2.5 pt-2 text-xs font-medium text-slate-600">
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200/80 px-2.5 py-1.5 shadow-xs">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                  Private Shop Workspace
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200/80 px-2.5 py-1.5 shadow-xs">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                  Miracle &amp; Tally Ready
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200/80 px-2.5 py-1.5 shadow-xs">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                  Counter &amp; Mobile Ready
+                </span>
+              </div>
+            </div>
+
+            {/* Right Interactive Product Preview Card */}
+            <div className="lg:col-span-6">
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-md shadow-slate-200/60 space-y-4">
+                <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                  <div className="flex items-center gap-2.5">
+                    <div className="h-9 w-9 rounded-xl bg-indigo-50 text-[#1E3A5F] flex items-center justify-center">
+                      <PackageCheck className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium text-slate-500">Tax Invoice Preview</p>
+                      <p className="font-display text-sm font-bold text-slate-900">
+                        Bill #1042/26-27 • Shree Ganesh Garments
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+                    <FileSpreadsheet className="h-3 w-3" />
+                    CA Pack Ready
                   </span>
+                </div>
+
+                {/* Line Items */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between rounded-xl bg-slate-50/90 border border-slate-200/70 px-3.5 py-2.5">
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">Cotton Kurta Set — Maroon</p>
+                      <p className="text-xs text-slate-500">
+                        Size L/XL • 10 Pkts × 12 Pcs • HSN 6204
+                      </p>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <p className="text-sm font-bold text-slate-900">₹50,400.00</p>
+                      <p className="text-[11px] text-emerald-700 font-medium">5% GST Auto</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between rounded-xl bg-slate-50/90 border border-slate-200/70 px-3.5 py-2.5">
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">Denim Stretch Pant — Indigo</p>
+                      <p className="text-xs text-slate-500">
+                        Size 28-34 • 6 Pkts × 6 Pcs • HSN 6203
+                      </p>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <p className="text-sm font-bold text-slate-900">₹43,200.00</p>
+                      <p className="text-[11px] text-[#1E3A5F] font-medium">12% GST Auto</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live GST Split Footer */}
+                <div className="rounded-xl bg-[#1E3A5F]/[0.04] border border-[#1E3A5F]/15 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 tabular-nums">
+                    <span>
+                      CGST: <strong className="text-slate-900">₹3,852.00</strong>
+                    </span>
+                    <span>
+                      SGST: <strong className="text-slate-900">₹3,852.00</strong>
+                    </span>
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <span className="text-[11px] uppercase tracking-wider text-slate-500 font-semibold mr-2">
+                      Grand Total
+                    </span>
+                    <span className="font-display text-lg font-extrabold text-slate-900">
+                      ₹1,01,304.00
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
+          </div>
+        </section>
 
-            <div className="order-1 sm:order-2 flex justify-center sm:justify-end shrink-0">
-              <div className="w-32 h-32 sm:w-44 sm:h-44 rounded-2xl bg-white p-2 shadow-xl border border-white/20 flex items-center justify-center overflow-hidden">
-                <img
-                  src={hindustanLogo}
-                  alt="M/S Hindustan-Brassiers Logo"
-                  className="w-full h-full object-contain"
-                />
-              </div>
+        {/* 6 Visual Feature Tiles */}
+        <section id="features" className="scroll-mt-20 border-t border-slate-200/80 bg-white py-14">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-8">
+            <div className="max-w-2xl space-y-1.5">
+              <h2 className="font-display text-2xl font-bold text-slate-900">
+                Everything your wholesale counter needs
+              </h2>
+              <p className="text-sm text-slate-600">
+                Designed around pack billing, stock control, and clean Indian GST compliance.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {FEATURE_TILES.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={item.title}
+                    className="rounded-2xl border border-slate-200/80 bg-[#F8F9FB]/60 p-5 hover:bg-white hover:shadow-sm transition-all"
+                  >
+                    <div
+                      className={`inline-flex h-10 w-10 items-center justify-center rounded-xl ring-1 mb-3.5 ${item.badgeClass}`}
+                    >
+                      <Icon className="h-5 w-5" />
+                    </div>
+                    <h3 className="font-display text-base font-bold text-slate-900 mb-1">
+                      {item.title}
+                    </h3>
+                    <p className="text-sm text-slate-600 leading-relaxed">{item.description}</p>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </section>
 
-        {/* Product Categories & Distribution Range */}
-        <section className="space-y-3">
-          <div>
-            <h2 className="text-lg sm:text-xl font-bold text-navy">
-              Wholesale Product Range
+        {/* 3-Step How It Works Strip */}
+        <section className="border-t border-slate-200/80 bg-[#F8F9FB] py-12">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6">
+            <h2 className="font-display text-xl font-bold text-slate-900 text-center">
+              Start billing in 3 quick steps
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600">
-              Core product lines distributed from our Gandhinagar, Kolhapur wholesale hub.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-2">
-              <div className="w-10 h-10 rounded-lg bg-amber-50 border border-amber-200 text-amberB2B flex items-center justify-center">
-                <ShoppingBag className="w-5 h-5" />
-              </div>
-              <h3 className="text-sm sm:text-base font-bold text-navy">
-                Brassieres &amp; Ladies Innerwear
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Complete wholesale assortment of cotton, padded, daily-wear, and cup-size
-                brassieres across multiple colors and size grids.
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-2">
-              <div className="w-10 h-10 rounded-lg bg-sky-50 border border-sky-200 text-sky-700 flex items-center justify-center">
-                <Layers className="w-5 h-5" />
-              </div>
-              <h3 className="text-sm sm:text-base font-bold text-navy">
-                Lingerie, Leggings &amp; Hosiery
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Authorized wholesale distribution of hosiery garments, leggings, and
-                innerwear from reputed national brands including Lux, Bodycare &amp; carried
-                lines.
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-2">
-              <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center">
-                <Package className="w-5 h-5" />
-              </div>
-              <h3 className="text-sm sm:text-base font-bold text-navy">
-                Standardized B2B Pack Supply
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Supplied cleanly in wholesale pack quantities (6, 12, or 24 pieces per pack)
-                with consistent color-and-size fulfillment for retail stores.
-              </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {HOW_IT_WORKS.map((item) => (
+                <div
+                  key={item.step}
+                  className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs flex items-start gap-3.5"
+                >
+                  <span className="h-8 w-8 shrink-0 rounded-full bg-[#1E3A5F] text-white font-display text-sm font-bold flex items-center justify-center">
+                    {item.step}
+                  </span>
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-slate-900">
+                      {item.step}. {item.title}
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">{item.text}</p>
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </section>
 
-        {/* Wholesaler Portal Capabilities */}
-        <section className="space-y-3">
-          <div>
-            <h2 className="text-lg sm:text-xl font-bold text-navy">
-              Wholesale Billing &amp; Dispatch System
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-600">
-              Built for shop administrators and staff to manage parties, billing, and GST reports.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-1.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-navy">
-                <ShoppingBag className="w-4 h-4 text-amberB2B shrink-0" />
-                Fast Order &amp; Party Billing
-              </div>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Select registered buyer parties, assemble packet quantities with live stock
-                visibility, and adjust packs, rates, and discounts inline at billing time.
+        {/* Compact Bottom CTA */}
+        <section className="border-t border-slate-200/80 bg-white py-10">
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 rounded-2xl border border-slate-200/80 bg-[#F8F9FB] p-6">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                Ready to simplify your wholesale counter?
+              </h2>
+              <p className="text-sm text-slate-600">
+                Launch your private shop workspace with instant 14-day free trial.
               </p>
             </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-1.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-navy">
-                <ClipboardCheck className="w-4 h-4 text-amberB2B shrink-0" />
-                3-Step Dispatch &amp; Pending Tracking
-              </div>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Clean progression from To Bill to Billed and Dispatched, with automatic shortfall
-                tracking in the Master Pending queue.
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-1.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-navy">
-                <FileText className="w-4 h-4 text-amberB2B shrink-0" />
-                GST Tax Invoices &amp; UPI QR
-              </div>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Download A4 GST Tax Invoices (CGST/SGST or IGST) with size-matrix breakdown and
-                scannable UPI settlement QR.
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={openRegisterModal}
+              className="shrink-0 inline-flex items-center gap-2 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors"
+            >
+              Create Your Shop
+              <ArrowRight className="h-4 w-4" />
+            </button>
           </div>
-        </section>
-
-        {/* Registered Firm Details & Bottom Login CTA */}
-        <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-7 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-5">
-          <div className="space-y-2 min-w-0">
-            <h2 className="text-base sm:text-lg font-bold text-navy">
-              Registered Wholesale Address &amp; Portal Access
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-700 flex items-start gap-2">
-              <MapPin className="w-4 h-4 text-amberB2B shrink-0 mt-0.5" />
-              <span>{FIRM_INFO.address} - 416119</span>
-            </p>
-            <p className="text-xs text-slate-600">
-              GSTIN: <strong className="font-mono text-navy">{FIRM_INFO.gstin}</strong> • State:{' '}
-              <strong className="text-navy">Maharashtra</strong>
-            </p>
-            <p className="text-[11px] text-slate-500">
-              New B2B accounts are provisioned exclusively by the Shop Admin. Public registration
-              is disabled.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={openLoginModal}
-            className="w-full md:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-navy hover:bg-navy-light text-white text-sm font-bold shadow-xs transition-colors shrink-0 cursor-pointer"
-          >
-            <LogIn className="w-4 h-4" />
-            Sign In to Portal
-          </button>
         </section>
       </main>
 
-      {/* Existing Login Block inside Modal Window */}
+      {/* Minimal Footer */}
+      <footer className="border-t border-slate-200/80 bg-white py-5">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+          <BrandMark size="sm" showFallbackTitle />
+          <span>{APP_NAME || APP_FALLBACK_TITLE} • GST Billing, Inventory &amp; Accounting</span>
+        </div>
+      </footer>
+
+      {/* Sign-In Modal */}
       {loginModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
           onClick={() => setLoginModalOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="portal-login-title"
         >
           <div
-            className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-2xl p-6 sm:p-8 relative max-h-[92dvh] overflow-y-auto"
+            className="relative w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl p-6 sm:p-7"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={() => setLoginModalOpen(false)}
-              className="w-9 h-9 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 flex items-center justify-center text-slate-500 hover:text-navy absolute top-4 right-4"
-              aria-label="Close login window"
+              className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+              aria-label="Close sign in modal"
             >
-              <X className="w-4 h-4" />
+              <X className="h-5 w-5" />
             </button>
 
-            <div className="mb-6 pr-8">
-              <h2 id="portal-login-title" className="text-xl font-bold text-navy">
-                Wholesale Portal Sign In
-              </h2>
-              <p className="mt-1 text-xs text-slate-600">
-                Sign in with the Username &amp; Password issued by M/S Hindustan-Brassiers.
+            <div className="mb-5">
+              <BrandMark size="sm" showFallbackTitle className="mb-3" />
+              <h2 className="font-display text-xl font-bold text-slate-900">Sign In</h2>
+              <p className="text-sm text-slate-600 mt-1">
+                Sign in to your wholesale workspace.
               </p>
             </div>
 
-            {serverError && (
-              <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-sm text-red-700">
-                {serverError}
+            {loginError && (
+              <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">
+                {loginError}
               </div>
             )}
 
-            <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+            <form onSubmit={loginForm.handleSubmit(onLoginSubmit)} className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">
-                  Username
-                </label>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Username</label>
                 <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <User className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
-                    autoComplete="username"
                     autoFocus
-                    placeholder="Enter your issued username"
-                    {...register('username')}
-                    className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-navy focus:border-navy"
+                    autoComplete="username"
+                    placeholder="Enter username"
+                    {...loginForm.register('username')}
+                    className="w-full h-10 pl-10 pr-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
                   />
                 </div>
-                {errors.username && (
-                  <p className="mt-1 text-xs text-red-600">{errors.username.message}</p>
+                {loginForm.formState.errors.username && (
+                  <p className="text-xs text-red-600 mt-1">
+                    {loginForm.formState.errors.username.message}
+                  </p>
                 )}
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">
-                  Password
-                </label>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Password</label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <Lock className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
-                    type="password"
+                    type={showLoginPassword ? 'text' : 'password'}
                     autoComplete="current-password"
-                    placeholder="Enter your password"
-                    {...register('password')}
-                    className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-navy focus:border-navy"
+                    placeholder="Enter password"
+                    {...loginForm.register('password')}
+                    className="w-full h-10 pl-10 pr-10 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowLoginPassword((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                    aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showLoginPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
                 </div>
-                {errors.password && (
-                  <p className="mt-1 text-xs text-red-600">{errors.password.message}</p>
+                {loginForm.formState.errors.password && (
+                  <p className="text-xs text-red-600 mt-1">
+                    {loginForm.formState.errors.password.message}
+                  </p>
                 )}
               </div>
 
               <button
                 type="submit"
-                disabled={isSubmitting}
-                className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-navy hover:bg-navy-light text-white text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                disabled={loginForm.formState.isSubmitting}
+                className="w-full h-10 rounded-xl bg-[#1E3A5F] hover:bg-[#162D4A] text-white text-sm font-semibold transition-colors disabled:bg-slate-200 disabled:text-slate-400"
               >
-                {isSubmitting ? 'Signing in...' : 'Sign In'}
+                {loginForm.formState.isSubmitting ? 'Signing In...' : 'Sign In'}
               </button>
             </form>
 
-            <div className="mt-5 pt-4 border-t border-slate-200 flex items-center justify-between text-xs">
+            <div className="mt-5 pt-4 border-t border-slate-200 space-y-2.5 text-center">
               <Link
                 to="/forgot-password"
-                className="inline-flex items-center gap-1.5 text-amberB2B hover:text-amberB2B-dark font-medium"
+                className="inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[#C2410C] hover:text-[#9A3412]"
               >
-                <KeyRound className="w-3.5 h-3.5" />
+                <KeyRound className="h-3.5 w-3.5" />
                 Forgot Password? Reset via Mobile OTP
               </Link>
+              <p className="text-xs text-slate-600">
+                New wholesaler?{' '}
+                <button
+                  type="button"
+                  onClick={openRegisterModal}
+                  className="font-semibold text-[#1E3A5F] hover:underline"
+                >
+                  Create your shop
+                </button>
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shop Registration Modal */}
+      {registerModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4 overflow-y-auto"
+          onClick={() => setRegisterModalOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl p-6 sm:p-7 my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setRegisterModalOpen(false)}
+              className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+              aria-label="Close registration modal"
+            >
+              <X className="h-5 w-5" />
+            </button>
+
+            <div className="mb-5">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-orange-50 px-2.5 py-1 text-[11px] font-semibold text-[#C2410C] mb-2">
+                <Store className="h-3.5 w-3.5" />
+                14-Day Free Trial Workspace
+              </div>
+              <h2 className="font-display text-xl font-bold text-slate-900">
+                Create Your Wholesale Shop
+              </h2>
+              <p className="text-sm text-slate-600 mt-1">
+                Launch your isolated billing, stock, and GST accounting portal.
+              </p>
             </div>
 
-            <p className="mt-4 text-[11px] text-slate-500 leading-relaxed">
-              New B2B accounts are provisioned exclusively by the Shop Admin. Public registration
-              is disabled.
+            {registerError && (
+              <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">
+                {registerError}
+              </div>
+            )}
+
+            <form onSubmit={registerForm.handleSubmit(onRegisterSubmit)} className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Shop / Firm Name *
+                  </label>
+                  <div className="relative">
+                    <Building2 className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      autoFocus
+                      placeholder="e.g. Shree Laxmi Garments"
+                      {...registerForm.register('shopName')}
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                    />
+                  </div>
+                  {registerForm.formState.errors.shopName && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {registerForm.formState.errors.shopName.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Owner Full Name *
+                  </label>
+                  <div className="relative">
+                    <User className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="e.g. Rajesh Shah"
+                      {...registerForm.register('ownerName')}
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                    />
+                  </div>
+                  {registerForm.formState.errors.ownerName && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {registerForm.formState.errors.ownerName.message}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Login Username *
+                  </label>
+                  <input
+                    type="text"
+                    autoComplete="username"
+                    placeholder="e.g. laxmi.admin"
+                    {...registerForm.register('username')}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                  />
+                  {registerForm.formState.errors.username && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {registerForm.formState.errors.username.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Password *
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showRegPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="Min 6 characters"
+                      {...registerForm.register('password')}
+                      className="w-full h-10 pl-3 pr-10 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRegPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                      aria-label={showRegPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showRegPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                  {registerForm.formState.errors.password && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {registerForm.formState.errors.password.message}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Mobile Number *
+                  </label>
+                  <div className="relative">
+                    <Phone className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="tel"
+                      placeholder="10-digit mobile"
+                      {...registerForm.register('mobile')}
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                    />
+                  </div>
+                  {registerForm.formState.errors.mobile && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {registerForm.formState.errors.mobile.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Shop State (GST) *
+                  </label>
+                  <div className="relative">
+                    <MapPin className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <select
+                      {...registerForm.register('state')}
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                    >
+                      {INDIAN_STATES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {registerForm.formState.errors.state && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {registerForm.formState.errors.state.message}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    GSTIN <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="27ABCDE1234F1Z5"
+                    {...registerForm.register('gstin')}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                  />
+                  {registerForm.formState.errors.gstin && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {registerForm.formState.errors.gstin.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Shop City / Address <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Market / City"
+                    {...registerForm.register('address')}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={registerForm.formState.isSubmitting}
+                className="w-full h-10 mt-1 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-sm font-semibold transition-colors disabled:bg-slate-200 disabled:text-slate-400"
+              >
+                {registerForm.formState.isSubmitting ? 'Creating Your Shop...' : 'Create Shop Workspace'}
+              </button>
+            </form>
+
+            <p className="mt-4 pt-3 border-t border-slate-200 text-center text-xs text-slate-600">
+              Already have an account?{' '}
+              <button
+                type="button"
+                onClick={openLoginModal}
+                className="font-semibold text-[#1E3A5F] hover:underline"
+              >
+                Sign in
+              </button>
             </p>
           </div>
         </div>

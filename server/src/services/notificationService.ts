@@ -21,16 +21,16 @@ const STAFF_NOTIFICATION_TYPES = [
   'ORDER_DISPATCHED',
 ] as const;
 
-export async function listUserNotifications(userId: string) {
+export async function listUserNotifications(tenantId: string, userId: string) {
   const allowedTypes = [...STAFF_NOTIFICATION_TYPES];
   const [notifications, unreadCount] = await Promise.all([
     prisma.notification.findMany({
-      where: { user_id: userId, type: { in: allowedTypes } },
+      where: { tenant_id: tenantId, user_id: userId, type: { in: allowedTypes } },
       orderBy: { created_at: 'desc' },
       take: 50,
     }),
     prisma.notification.count({
-      where: { user_id: userId, is_read: false, type: { in: allowedTypes } },
+      where: { tenant_id: tenantId, user_id: userId, is_read: false, type: { in: allowedTypes } },
     }),
   ]);
 
@@ -40,10 +40,10 @@ export async function listUserNotifications(userId: string) {
   };
 }
 
-export async function markNotificationRead(userId: string, notificationId: string) {
+export async function markNotificationRead(tenantId: string, userId: string, notificationId: string) {
   const allowedTypes = [...STAFF_NOTIFICATION_TYPES];
   const existing = await prisma.notification.findFirst({
-    where: { id: notificationId, user_id: userId, type: { in: allowedTypes } },
+    where: { id: notificationId, tenant_id: tenantId, user_id: userId, type: { in: allowedTypes } },
     select: { id: true, is_read: true },
   });
 
@@ -53,22 +53,22 @@ export async function markNotificationRead(userId: string, notificationId: strin
 
   if (!existing.is_read) {
     await prisma.notification.updateMany({
-      where: { id: notificationId, user_id: userId },
+      where: { id: notificationId, tenant_id: tenantId, user_id: userId },
       data: { is_read: true },
     });
   }
 
   const unreadCount = await prisma.notification.count({
-    where: { user_id: userId, is_read: false, type: { in: allowedTypes } },
+    where: { tenant_id: tenantId, user_id: userId, is_read: false, type: { in: allowedTypes } },
   });
 
   return { ok: true, unread_count: unreadCount };
 }
 
-export async function markAllNotificationsRead(userId: string) {
+export async function markAllNotificationsRead(tenantId: string, userId: string) {
   const allowedTypes = [...STAFF_NOTIFICATION_TYPES];
   await prisma.notification.updateMany({
-    where: { user_id: userId, is_read: false, type: { in: allowedTypes } },
+    where: { tenant_id: tenantId, user_id: userId, is_read: false, type: { in: allowedTypes } },
     data: { is_read: true },
   });
 
@@ -76,6 +76,7 @@ export async function markAllNotificationsRead(userId: string) {
 }
 
 export async function markNotificationsSeenByContext(
+  tenantId: string,
   userId: string,
   context: {
     orderId?: string;
@@ -96,6 +97,7 @@ export async function markNotificationsSeenByContext(
 
     let where:
       | {
+          tenant_id: string;
           user_id: string;
           is_read: boolean;
           type: { in: string[] };
@@ -105,6 +107,7 @@ export async function markNotificationsSeenByContext(
 
     if (context.orderId) {
       where = {
+        tenant_id: tenantId,
         user_id: userId,
         is_read: false,
         order_id: context.orderId,
@@ -112,6 +115,7 @@ export async function markNotificationsSeenByContext(
       };
     } else if (context.orderIds && context.orderIds.length > 0) {
       where = {
+        tenant_id: tenantId,
         user_id: userId,
         is_read: false,
         order_id: { in: context.orderIds },
@@ -134,7 +138,7 @@ export async function markNotificationsSeenByContext(
     const unreadCount =
       typeof prisma.notification?.count === 'function'
         ? await prisma.notification.count({
-            where: { user_id: userId, is_read: false, type: { in: [...allowedSet] } },
+            where: { tenant_id: tenantId, user_id: userId, is_read: false, type: { in: [...allowedSet] } },
           })
         : 0;
 
@@ -145,10 +149,10 @@ export async function markNotificationsSeenByContext(
   }
 }
 
-async function resolvePartyFirmName(partyId: string): Promise<string> {
+async function resolvePartyFirmName(tenantId: string, partyId: string): Promise<string> {
   try {
-    const party = await prisma.party.findUnique({
-      where: { id: partyId },
+    const party = await prisma.party.findFirst({
+      where: { id: partyId, tenant_id: tenantId },
       select: { firm_name: true },
     });
     return party?.firm_name?.trim() || 'Party';
@@ -158,6 +162,7 @@ async function resolvePartyFirmName(partyId: string): Promise<string> {
 }
 
 export async function notifyStaffUsers(params: {
+  tenantId: string;
   type: string;
   title: string;
   message: string;
@@ -168,7 +173,8 @@ export async function notifyStaffUsers(params: {
   try {
     const staff = await prisma.user.findMany({
       where: {
-        role: { in: [Role.SUPER_ADMIN, Role.ADMIN, Role.WORKER] },
+        tenant_id: params.tenantId,
+        role: { in: [Role.ADMIN, Role.WORKER] },
         is_active: true,
         profile_completed: true,
       },
@@ -179,6 +185,7 @@ export async function notifyStaffUsers(params: {
 
     await prisma.notification.createMany({
       data: staff.map((u) => ({
+        tenant_id: params.tenantId,
         user_id: u.id,
         type: params.type,
         title: params.title,
@@ -198,6 +205,7 @@ export async function notifyStaffUsers(params: {
 }
 
 export async function notifyOrderCreated(params: {
+  tenantId: string;
   orderId: string;
   orderNumber: string;
   partyId: string;
@@ -205,8 +213,9 @@ export async function notifyOrderCreated(params: {
   totalPacks: number;
   actorId?: string;
 }): Promise<void> {
-  const firmName = params.firmName?.trim() || (await resolvePartyFirmName(params.partyId));
+  const firmName = params.firmName?.trim() || (await resolvePartyFirmName(params.tenantId, params.partyId));
   await notifyStaffUsers({
+    tenantId: params.tenantId,
     type: 'ORDER_CREATED',
     title: 'New Order Ready to Bill',
     message: `Order ${params.orderNumber} created for ${firmName} (${params.totalPacks} packs) — ready for billing.`,
@@ -217,6 +226,7 @@ export async function notifyOrderCreated(params: {
 }
 
 export async function notifyOrderBilled(params: {
+  tenantId: string;
   orderId: string;
   orderNumber: string;
   partyId: string;
@@ -225,13 +235,14 @@ export async function notifyOrderBilled(params: {
   grandTotal: number;
   actorId?: string;
 }): Promise<void> {
-  const firmName = params.firmName?.trim() || (await resolvePartyFirmName(params.partyId));
+  const firmName = params.firmName?.trim() || (await resolvePartyFirmName(params.tenantId, params.partyId));
   const formattedTotal = params.grandTotal.toLocaleString('en-IN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
 
   await notifyStaffUsers({
+    tenantId: params.tenantId,
     type: 'ORDER_BILLED',
     title: 'Order Billed',
     message: `Order ${params.orderNumber} for ${firmName} billed — Invoice #${params.invoiceNo} (₹${formattedTotal}).`,
@@ -242,6 +253,7 @@ export async function notifyOrderBilled(params: {
 }
 
 export async function notifyOrderDispatched(params: {
+  tenantId: string;
   orderId: string;
   orderNumber: string;
   partyId: string;
@@ -250,7 +262,7 @@ export async function notifyOrderDispatched(params: {
   transportName?: string | null;
   actorId?: string;
 }): Promise<void> {
-  const firmName = params.firmName?.trim() || (await resolvePartyFirmName(params.partyId));
+  const firmName = params.firmName?.trim() || (await resolvePartyFirmName(params.tenantId, params.partyId));
   const transportText = params.transportName?.trim()
     ? ` via ${params.transportName.trim()}`
     : '';
@@ -260,6 +272,7 @@ export async function notifyOrderDispatched(params: {
       : '';
 
   await notifyStaffUsers({
+    tenantId: params.tenantId,
     type: 'ORDER_DISPATCHED',
     title: 'Order Dispatched',
     message: `Order ${params.orderNumber} for ${firmName} dispatched${transportText}${parcelText}.`,

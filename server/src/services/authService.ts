@@ -1,15 +1,18 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
-import { Role } from '@prisma/client';
+import { Prisma, Role, TenantStatus } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { invalidateAuthUserCache } from '../middleware/auth';
+import { DEFAULT_ACCOUNTING_CONFIG } from '../validators/accountingSchemas';
 import { HttpError } from '../utils/httpError';
 import { signAuthToken } from '../utils/jwt';
 import {
   adminSelfProfileSchema,
   normalizeIndianMobile,
+  registerShopSchema,
   workerProfileSchema,
 } from '../validators/authSchemas';
+import { seedTenantDefaultPermissions } from './permissions';
 import { getSmsAdapter } from './sms/smsAdapter';
 
 const OTP_TTL_MS = 5 * 60 * 1000;
@@ -21,12 +24,163 @@ function maskMobile(mobile: string): string {
   return `${'*'.repeat(Math.max(0, mobile.length - 4))}${mobile.slice(-4)}`;
 }
 
+function currentIndianFyString(now: Date = new Date()): string {
+  const ist = new Date(now.getTime() + 330 * 60_000);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth() + 1;
+  const startYear = month >= 4 ? year : year - 1;
+  return `${String(startYear).slice(-2)}-${String(startYear + 1).slice(-2)}`;
+}
+
+function slugifyShopName(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return base || 'shop';
+}
+
+export async function registerShop(rawBody: unknown) {
+  const parsed = registerShopSchema.parse(rawBody);
+  const passwordHash = await bcrypt.hash(parsed.password, 12);
+  const trialEndsAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+  const fy = currentIndianFyString();
+
+  const existingUser = await prisma.user.findUnique({
+    where: { username: parsed.username },
+    select: { id: true },
+  });
+  if (existingUser) {
+    throw new HttpError(409, 'Username is already taken. Please choose another.');
+  }
+
+  const slug = `${slugifyShopName(parsed.shopName)}-${crypto.randomBytes(3).toString('hex')}`;
+
+  const created = await prisma.$transaction(async (tx) => {
+    const tenant = await tx.tenant.create({
+      data: {
+        slug,
+        shop_name: parsed.shopName,
+        owner_name: parsed.ownerName,
+        owner_mobile: parsed.mobile,
+        plan: 'FREE_TRIAL',
+        status: TenantStatus.TRIAL,
+        trial_ends_at: trialEndsAt,
+      },
+    });
+
+    const shopSettings = await tx.shopSettings.create({
+      data: {
+        tenant_id: tenant.id,
+        firm_name: parsed.shopName,
+        address: parsed.address,
+        state: parsed.state,
+        gstin: parsed.gstin ?? '',
+        mobile: parsed.mobile,
+        invoice_seq: 0,
+        invoice_fy: fy,
+        terms_of_payment: 'Immediate / UPI',
+        accounting_config_json: DEFAULT_ACCOUNTING_CONFIG as unknown as Prisma.InputJsonValue,
+      },
+      select: {
+        id: true,
+        firm_name: true,
+        logo_url: true,
+        address: true,
+        state: true,
+        gstin: true,
+        mobile: true,
+        email: true,
+      },
+    });
+
+    await seedTenantDefaultPermissions(tx, tenant.id);
+
+    const user = await tx.user.create({
+      data: {
+        tenant_id: tenant.id,
+        username: parsed.username,
+        password_hash: passwordHash,
+        role: Role.ADMIN,
+        mobile: parsed.mobile,
+        profile_completed: true,
+        is_active: true,
+      },
+    });
+
+    const workerProfile = await tx.workerProfile.create({
+      data: {
+        tenant_id: tenant.id,
+        user_id: user.id,
+        full_name: parsed.ownerName,
+        mobile: parsed.mobile,
+        email: '',
+        address: parsed.address,
+      },
+    });
+
+    return { tenant, shopSettings, user, workerProfile };
+  });
+
+  const token = signAuthToken({
+    sub: created.user.id,
+    role: created.user.role,
+    tv: created.user.token_version,
+    tid: created.tenant.id,
+  });
+
+  return {
+    token,
+    user: {
+      id: created.user.id,
+      tenant_id: created.tenant.id,
+      username: created.user.username,
+      role: created.user.role,
+      mobile: created.user.mobile,
+      profile_completed: created.user.profile_completed,
+      worker_profile: created.workerProfile,
+      tenant: {
+        id: created.tenant.id,
+        slug: created.tenant.slug,
+        shop_name: created.tenant.shop_name,
+        status: created.tenant.status,
+        plan: created.tenant.plan,
+        trial_ends_at: created.tenant.trial_ends_at,
+      },
+      shop_settings: created.shopSettings,
+    },
+  };
+}
+
 export async function loginUser(usernameInput: string, passwordInput: string) {
   const username = usernameInput.trim();
   const user = await prisma.user.findUnique({
     where: { username },
     include: {
       worker_profile: true,
+      tenant: {
+        select: {
+          id: true,
+          slug: true,
+          shop_name: true,
+          status: true,
+          plan: true,
+          trial_ends_at: true,
+          shop_settings: {
+            select: {
+              id: true,
+              firm_name: true,
+              logo_url: true,
+              address: true,
+              state: true,
+              gstin: true,
+              mobile: true,
+              email: true,
+            },
+          },
+        },
+      },
     },
   });
 
@@ -34,7 +188,10 @@ export async function loginUser(usernameInput: string, passwordInput: string) {
     throw new HttpError(401, 'Invalid username or password');
   }
   if (!user.is_active) {
-    throw new HttpError(403, 'Account is deactivated. Contact Shop Admin.');
+    throw new HttpError(403, 'Account is deactivated. Contact your Shop Admin.');
+  }
+  if (user.tenant?.status === TenantStatus.SUSPENDED) {
+    throw new HttpError(403, 'This shop workspace is currently suspended. Contact platform support.');
   }
   if (user.role !== Role.SUPER_ADMIN && user.role !== Role.ADMIN && user.role !== Role.WORKER) {
     throw new HttpError(403, 'Only Wholesaler Admin and Worker accounts can sign in');
@@ -49,17 +206,30 @@ export async function loginUser(usernameInput: string, passwordInput: string) {
     sub: user.id,
     role: user.role,
     tv: user.token_version,
+    tid: user.tenant_id ?? null,
   });
 
   return {
     token,
     user: {
       id: user.id,
+      tenant_id: user.tenant_id ?? null,
       username: user.username,
       role: user.role,
       mobile: user.mobile,
       profile_completed: user.profile_completed,
       worker_profile: user.worker_profile,
+      tenant: user.tenant
+        ? {
+            id: user.tenant.id,
+            slug: user.tenant.slug,
+            shop_name: user.tenant.shop_name,
+            status: user.tenant.status,
+            plan: user.tenant.plan,
+            trial_ends_at: user.tenant.trial_ends_at,
+          }
+        : null,
+      shop_settings: user.tenant?.shop_settings ?? null,
     },
   };
 }
@@ -69,18 +239,61 @@ export async function getCurrentUserProfile(userId: string) {
     where: { id: userId },
     select: {
       id: true,
+      tenant_id: true,
       username: true,
       role: true,
       mobile: true,
       profile_completed: true,
       is_active: true,
       worker_profile: true,
+      tenant: {
+        select: {
+          id: true,
+          slug: true,
+          shop_name: true,
+          status: true,
+          plan: true,
+          trial_ends_at: true,
+          shop_settings: {
+            select: {
+              id: true,
+              firm_name: true,
+              logo_url: true,
+              address: true,
+              state: true,
+              gstin: true,
+              mobile: true,
+              email: true,
+            },
+          },
+        },
+      },
     },
   });
   if (!user || !user.is_active) {
     throw new HttpError(401, 'Session invalid');
   }
-  return user;
+  return {
+    id: user.id,
+    tenant_id: user.tenant_id ?? null,
+    username: user.username,
+    role: user.role,
+    mobile: user.mobile,
+    profile_completed: user.profile_completed,
+    is_active: user.is_active,
+    worker_profile: user.worker_profile,
+    tenant: user.tenant
+      ? {
+          id: user.tenant.id,
+          slug: user.tenant.slug,
+          shop_name: user.tenant.shop_name,
+          status: user.tenant.status,
+          plan: user.tenant.plan,
+          trial_ends_at: user.tenant.trial_ends_at,
+        }
+      : null,
+    shop_settings: user.tenant?.shop_settings ?? null,
+  };
 }
 
 export async function getEditableProfile(userId: string) {
@@ -92,7 +305,13 @@ export async function getEditableProfile(userId: string) {
       id: user.id,
       username: user.username,
       role: user.role,
-      name: user.worker_profile?.full_name ?? (user.role === Role.SUPER_ADMIN ? 'Super Admin' : user.role === Role.ADMIN ? 'Shop Admin' : ''),
+      name:
+        user.worker_profile?.full_name ??
+        (user.role === Role.SUPER_ADMIN
+          ? 'Platform Super Admin'
+          : user.role === Role.ADMIN
+            ? 'Shop Admin'
+            : ''),
       mobile: user.worker_profile?.mobile ?? user.mobile ?? '',
       email: user.worker_profile?.email ?? '',
       address: user.worker_profile?.address ?? '',
@@ -118,13 +337,14 @@ export async function updateOwnProfile(userId: string, role: Role, rawBody: unkn
 
   const existing = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, is_active: true },
+    select: { id: true, tenant_id: true, role: true, is_active: true },
   });
   if (!existing || !existing.is_active) {
     throw new HttpError(404, 'User not found');
   }
 
   if (role === Role.WORKER) {
+    if (!existing.tenant_id) throw new HttpError(403, 'Tenant context required');
     const parsed = workerProfileSchema.parse(rawBody);
     const mobileOwner = await prisma.user.findFirst({
       where: {
@@ -147,6 +367,7 @@ export async function updateOwnProfile(userId: string, role: Role, rawBody: unkn
           address: parsed.address,
         },
         create: {
+          tenant_id: existing.tenant_id!,
           user_id: userId,
           full_name: parsed.full_name,
           mobile: parsed.mobile,
@@ -180,22 +401,25 @@ export async function updateOwnProfile(userId: string, role: Role, rawBody: unkn
   }
 
   await prisma.$transaction(async (tx) => {
-    await tx.workerProfile.upsert({
-      where: { user_id: userId },
-      update: {
-        full_name: parsed.full_name,
-        mobile: parsed.mobile ?? '',
-        email: parsed.email,
-        address: parsed.address,
-      },
-      create: {
-        user_id: userId,
-        full_name: parsed.full_name,
-        mobile: parsed.mobile ?? '',
-        email: parsed.email,
-        address: parsed.address,
-      },
-    });
+    if (existing.tenant_id) {
+      await tx.workerProfile.upsert({
+        where: { user_id: userId },
+        update: {
+          full_name: parsed.full_name,
+          mobile: parsed.mobile ?? '',
+          email: parsed.email,
+          address: parsed.address,
+        },
+        create: {
+          tenant_id: existing.tenant_id,
+          user_id: userId,
+          full_name: parsed.full_name,
+          mobile: parsed.mobile ?? '',
+          email: parsed.email,
+          address: parsed.address,
+        },
+      });
+    }
 
     await tx.user.update({
       where: { id: userId },
@@ -216,7 +440,7 @@ export async function completeUserProfile(
 ) {
   const existing = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, profile_completed: true },
+    select: { id: true, tenant_id: true, role: true, profile_completed: true },
   });
 
   if (!existing) {
@@ -227,6 +451,9 @@ export async function completeUserProfile(
   }
   if (role === Role.SUPER_ADMIN) {
     throw new HttpError(400, 'Admin accounts do not require onboarding registration');
+  }
+  if (!existing.tenant_id) {
+    throw new HttpError(403, 'Tenant context required');
   }
 
   const parsed = workerProfileSchema.parse(body);
@@ -252,6 +479,7 @@ export async function completeUserProfile(
         address: parsed.address,
       },
       create: {
+        tenant_id: existing.tenant_id!,
         user_id: userId,
         full_name: parsed.full_name,
         mobile: parsed.mobile,
@@ -268,6 +496,7 @@ export async function completeUserProfile(
       },
       select: {
         id: true,
+        tenant_id: true,
         username: true,
         role: true,
         mobile: true,
@@ -276,9 +505,10 @@ export async function completeUserProfile(
     });
 
     return { ...updatedUser, worker_profile: profile };
-  }).then((res) => {
+  }).then(async (res) => {
     invalidateAuthUserCache(userId);
-    return res;
+    const full = await getCurrentUserProfile(userId);
+    return { ...res, tenant: full.tenant, shop_settings: full.shop_settings };
   });
 }
 
@@ -295,6 +525,7 @@ async function findOtpTargetUser(identifier: string) {
     },
     select: {
       id: true,
+      tenant_id: true,
       username: true,
       role: true,
       mobile: true,
@@ -315,7 +546,7 @@ export async function requestPasswordOtp(identifier: string) {
   if (user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN) {
     throw new HttpError(403, 'Mobile OTP reset is available only for Worker accounts');
   }
-  if (!user.profile_completed || !user.mobile) {
+  if (!user.profile_completed || !user.mobile || !user.tenant_id) {
     throw new HttpError(
       400,
       'No mobile number is registered for this account yet. Please contact the Shop Admin.'
@@ -323,7 +554,7 @@ export async function requestPasswordOtp(identifier: string) {
   }
 
   const latestToken = await prisma.otpToken.findFirst({
-    where: { user_id: user.id },
+    where: { user_id: user.id, tenant_id: user.tenant_id },
     orderBy: { created_at: 'desc' },
   });
 
@@ -349,12 +580,13 @@ export async function requestPasswordOtp(identifier: string) {
 
   await prisma.$transaction(async (tx) => {
     await tx.otpToken.updateMany({
-      where: { user_id: user.id, used_at: null },
+      where: { user_id: user.id, tenant_id: user.tenant_id!, used_at: null },
       data: { used_at: now },
     });
 
     await tx.otpToken.create({
       data: {
+        tenant_id: user.tenant_id!,
         user_id: user.id,
         otp_hash: otpHash,
         expires_at: expiresAt,
@@ -455,7 +687,6 @@ export async function resetPasswordWithOtp(
       throw new HttpError(400, 'OTP has already been used. Please request a new OTP.');
     }
 
-    // Increment token_version to revoke all older active JWT sessions
     await tx.user.update({
       where: { id: user.id },
       data: {

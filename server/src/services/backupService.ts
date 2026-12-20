@@ -10,14 +10,20 @@ const jsonOrDbNull = (v: Prisma.JsonValue | null) =>
 let scheduledTask: ReturnType<typeof cron.schedule> | null = null;
 let backupInFlight = false;
 
-export async function getBackupStatus() {
+export async function getBackupStatus(tenantId?: string) {
+  const logWhere = tenantId ? { tenant_id: tenantId } : undefined;
   const [logs, lastSuccess] = await Promise.all([
     prisma.backupLog.findMany({
+      where: logWhere,
       orderBy: { created_at: 'desc' },
       take: 20,
     }),
     prisma.backupLog.findFirst({
-      where: { type: 'SUPABASE_SYNC', status: 'SUCCESS' },
+      where: {
+        ...(tenantId ? { tenant_id: tenantId } : {}),
+        type: 'SUPABASE_SYNC',
+        status: 'SUCCESS',
+      },
       orderBy: { created_at: 'desc' },
     }),
   ]);
@@ -30,8 +36,29 @@ export async function getBackupStatus() {
   };
 }
 
+async function recordBackupLog(
+  tenantId: string | undefined,
+  type: string,
+  status: string,
+  message: string
+): Promise<void> {
+  const resolvedTenantId =
+    tenantId ??
+    (await prisma.tenant.findFirst({ select: { id: true }, orderBy: { created_at: 'asc' } }))?.id;
+  if (!resolvedTenantId) return;
+  await prisma.backupLog.create({
+    data: {
+      tenant_id: resolvedTenantId,
+      type,
+      status,
+      message,
+    },
+  });
+}
+
 export async function runSupabaseBackup(
-  trigger: 'MANUAL' | 'SCHEDULED' = 'MANUAL'
+  trigger: 'MANUAL' | 'SCHEDULED' = 'MANUAL',
+  tenantId?: string
 ): Promise<{
   ok: boolean;
   offline: boolean;
@@ -41,13 +68,7 @@ export async function runSupabaseBackup(
   if (!env.SUPABASE_BACKUP_DATABASE_URL) {
     const msg =
       'SUPABASE_BACKUP_DATABASE_URL is not configured in server/.env. Local database is running safely.';
-    await prisma.backupLog.create({
-      data: {
-        type: 'SUPABASE_SYNC',
-        status: 'FAILED',
-        message: `[${trigger}] ${msg}`,
-      },
-    });
+    await recordBackupLog(tenantId, 'SUPABASE_SYNC', 'FAILED', `[${trigger}] ${msg}`);
     return { ok: false, offline: false, message: msg };
   }
 
@@ -66,6 +87,7 @@ export async function runSupabaseBackup(
     await remote.$connect();
 
     const [
+      tenants,
       shopSettings,
       users,
       workerProfiles,
@@ -86,6 +108,7 @@ export async function runSupabaseBackup(
       creditNoteItems,
       rolePermissions,
     ] = await Promise.all([
+      prisma.tenant.findMany(),
       prisma.shopSettings.findMany(),
       prisma.user.findMany(),
       prisma.workerProfile.findMany(),
@@ -118,6 +141,9 @@ export async function runSupabaseBackup(
     };
 
     // Sync in strict foreign-key dependency order using batched idempotent upserts
+    await upsertInBatches(tenants, (t) =>
+      remote.tenant.upsert({ where: { id: t.id }, create: t, update: t })
+    );
     await upsertInBatches(shopSettings, (s) => {
       const data = { ...s, accounting_config_json: jsonOrDbNull(s.accounting_config_json) };
       return remote.shopSettings.upsert({ where: { id: s.id }, create: data, update: data });
@@ -180,7 +206,13 @@ export async function runSupabaseBackup(
     );
     await upsertInBatches(rolePermissions, (rp) =>
       remote.rolePermission.upsert({
-        where: { role_permission: { role: rp.role, permission: rp.permission } },
+        where: {
+          tenant_id_role_permission: {
+            tenant_id: rp.tenant_id,
+            role: rp.role,
+            permission: rp.permission,
+          },
+        },
         create: rp,
         update: rp,
       })
@@ -211,13 +243,7 @@ export async function runSupabaseBackup(
     };
 
     const msg = `[${trigger}] Synced ${parties.length} parties, ${products.length} products, ${orders.length} orders, ${salesInvoices.length} invoices (${payments.length} payments, ${creditNotes.length} credit notes) to Supabase.`;
-    await prisma.backupLog.create({
-      data: {
-        type: 'SUPABASE_SYNC',
-        status: 'SUCCESS',
-        message: msg,
-      },
-    });
+    await recordBackupLog(tenantId ?? tenants[0]?.id, 'SUPABASE_SYNC', 'SUCCESS', msg);
 
     return { ok: true, offline: false, message: msg, counts };
   } catch (err) {
@@ -234,13 +260,7 @@ export async function runSupabaseBackup(
       console.error(`[Backup] ${msg}`);
     }
 
-    await prisma.backupLog.create({
-      data: {
-        type: 'SUPABASE_SYNC',
-        status: 'FAILED',
-        message: `[${trigger}] ${msg}`,
-      },
-    });
+    await recordBackupLog(tenantId, 'SUPABASE_SYNC', 'FAILED', `[${trigger}] ${msg}`);
 
     return { ok: false, offline: isOffline, message: msg };
   } finally {
@@ -249,7 +269,7 @@ export async function runSupabaseBackup(
   }
 }
 
-export async function generateLocalSnapshotExport() {
+export async function generateLocalSnapshotExport(tenantId: string) {
   const [
     shopSettings,
     users,
@@ -271,8 +291,9 @@ export async function generateLocalSnapshotExport() {
     creditNoteItems,
     rolePermissions,
   ] = await Promise.all([
-    prisma.shopSettings.findMany(),
+    prisma.shopSettings.findMany({ where: { tenant_id: tenantId } }),
     prisma.user.findMany({
+      where: { tenant_id: tenantId },
       select: {
         id: true,
         username: true,
@@ -284,30 +305,34 @@ export async function generateLocalSnapshotExport() {
         updated_at: true,
       },
     }),
-    prisma.workerProfile.findMany(),
-    prisma.party.findMany(),
-    prisma.company.findMany(),
-    prisma.category.findMany(),
-    prisma.product.findMany(),
-    prisma.productVariant.findMany(),
-    prisma.order.findMany(),
-    prisma.orderItem.findMany(),
-    prisma.salesInvoice.findMany(),
-    prisma.pendingOrderItem.findMany(),
-    prisma.activityLog.findMany(),
+    prisma.workerProfile.findMany({ where: { tenant_id: tenantId } }),
+    prisma.party.findMany({ where: { tenant_id: tenantId } }),
+    prisma.company.findMany({ where: { tenant_id: tenantId } }),
+    prisma.category.findMany({ where: { tenant_id: tenantId } }),
+    prisma.product.findMany({ where: { tenant_id: tenantId } }),
+    prisma.productVariant.findMany({ where: { tenant_id: tenantId } }),
+    prisma.order.findMany({ where: { tenant_id: tenantId } }),
+    prisma.orderItem.findMany({ where: { tenant_id: tenantId } }),
+    prisma.salesInvoice.findMany({ where: { tenant_id: tenantId } }),
+    prisma.pendingOrderItem.findMany({ where: { tenant_id: tenantId } }),
+    prisma.activityLog.findMany({ where: { tenant_id: tenantId } }),
     prisma.uploadedAsset.findMany({
+      where: { tenant_id: tenantId },
       select: { id: true, folder: true, filename: true, mime_type: true, created_at: true },
     }),
-    prisma.salesInvoiceItem.findMany(),
-    prisma.payment.findMany(),
-    prisma.creditNote.findMany(),
-    prisma.creditNoteItem.findMany(),
-    prisma.rolePermission.findMany(),
+    prisma.salesInvoiceItem.findMany({ where: { tenant_id: tenantId } }),
+    prisma.payment.findMany({ where: { tenant_id: tenantId } }),
+    prisma.creditNote.findMany({ where: { tenant_id: tenantId } }),
+    prisma.creditNoteItem.findMany({ where: { tenant_id: tenantId } }),
+    prisma.rolePermission.findMany({ where: { tenant_id: tenantId } }),
   ]);
+
+  const firmName = shopSettings[0]?.firm_name ?? 'My Wholesale Shop';
+  const safeFirm = firmName.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'Wholesale-Shop';
 
   const snapshot = {
     exported_at: new Date().toISOString(),
-    firm: shopSettings[0]?.firm_name ?? 'M/S Hindustan-Brassiers',
+    firm: firmName,
     counts: {
       parties: parties.length,
       companies: companies.length,
@@ -345,6 +370,7 @@ export async function generateLocalSnapshotExport() {
 
   await prisma.backupLog.create({
     data: {
+      tenant_id: tenantId,
       type: 'LOCAL_EXPORT',
       status: 'SUCCESS',
       message: `Exported local snapshot (${parties.length} parties, ${products.length} products, ${orders.length} orders, ${salesInvoices.length} invoices).`,
@@ -353,7 +379,7 @@ export async function generateLocalSnapshotExport() {
 
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
   return {
-    filename: `Hindustan-Brassiers-Backup-${stamp}.json`,
+    filename: `${safeFirm}-Backup-${stamp}.json`,
     jsonBuffer: Buffer.from(JSON.stringify(snapshot, null, 2), 'utf8'),
   };
 }

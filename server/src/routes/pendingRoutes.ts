@@ -1,6 +1,6 @@
 import { Role } from '@prisma/client';
 import { Router } from 'express';
-import { requireAuth, requireProfileCompleted, requirePermission, requireRole } from '../middleware/auth';
+import { requireAuth, requireProfileCompleted, requirePermission, requireRole, requireTenant } from '../middleware/auth';
 import {
   countMasterPendingItems,
   deleteMasterPendingItem,
@@ -13,13 +13,14 @@ export const pendingRouter = Router();
 
 pendingRouter.use(
   requireAuth,
+  requireTenant,
   requireProfileCompleted,
   requireRole(Role.ADMIN, Role.WORKER)
 );
 
-pendingRouter.get('/count', async (_req, res, next) => {
+pendingRouter.get('/count', async (req, res, next) => {
   try {
-    const count = await countMasterPendingItems();
+    const count = await countMasterPendingItems(req.tenantId!);
     res.json({ count });
   } catch (err) {
     next(err);
@@ -34,7 +35,7 @@ pendingRouter.get('/', async (req, res, next) => {
         : typeof req.query.retailerId === 'string' && req.query.retailerId
           ? req.query.retailerId
           : undefined;
-    const result = await listMasterPendingItems({
+    const result = await listMasterPendingItems(req.tenantId!, {
       partyId: partyIdRaw,
       productId:
         typeof req.query.productId === 'string' && req.query.productId
@@ -57,6 +58,7 @@ pendingRouter.get('/', async (req, res, next) => {
 pendingRouter.delete('/party/:partyId', requirePermission('pending.manage'), async (req, res, next) => {
   try {
     const result = await deletePendingItemsByParty(
+      req.tenantId!,
       String(req.params.partyId),
       req.authUser!.id,
       {
@@ -86,6 +88,7 @@ pendingRouter.delete('/product/:productId', requirePermission('pending.manage'),
           ? req.query.retailerId
           : undefined;
     const result = await deletePendingItemsByProduct(
+      req.tenantId!,
       String(req.params.productId),
       req.authUser!.id,
       {
@@ -105,7 +108,7 @@ pendingRouter.delete('/product/:productId', requirePermission('pending.manage'),
 
 pendingRouter.delete('/:id', requirePermission('pending.manage'), async (req, res, next) => {
   try {
-    await deleteMasterPendingItem(String(req.params.id), req.authUser!.id);
+    await deleteMasterPendingItem(req.tenantId!, String(req.params.id), req.authUser!.id);
     res.json({ message: 'Pending item deleted' });
   } catch (err) {
     next(err);

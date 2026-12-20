@@ -59,6 +59,7 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
     userFindUnique: prisma.user.findUnique,
     userFindMany: prisma.user.findMany,
     partyFindUnique: prisma.party.findUnique,
+    partyFindFirst: prisma.party.findFirst,
     notifFindMany: prisma.notification.findMany,
     notifFindFirst: prisma.notification.findFirst,
     notifCount: prisma.notification.count,
@@ -70,8 +71,19 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
   };
 
   before(async () => {
+    const tenant = {
+      id: 'tenant-1',
+      slug: 'shree-laxmi',
+      shop_name: 'Shree Laxmi Garments',
+      status: 'ACTIVE',
+      plan: 'FREE_TRIAL',
+      trial_ends_at: null,
+      shop_settings: null,
+    };
     mockUsers.set('admin-1', {
       id: 'admin-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'admin',
       role: Role.ADMIN,
       mobile: null,
@@ -81,6 +93,8 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
     });
     mockUsers.set('worker-1', {
       id: 'worker-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'worker01',
       role: Role.WORKER,
       mobile: '9876543210',
@@ -109,6 +123,9 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
     };
 
     (prisma.party as unknown as Record<string, unknown>).findUnique = async () => ({
+      firm_name: 'Sports wear',
+    });
+    (prisma.party as unknown as Record<string, unknown>).findFirst = async () => ({
       firm_name: 'Sports wear',
     });
 
@@ -208,6 +225,7 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
     prisma.user.findUnique = orig.userFindUnique;
     prisma.user.findMany = orig.userFindMany;
     prisma.party.findUnique = orig.partyFindUnique;
+    prisma.party.findFirst = orig.partyFindFirst;
     prisma.notification.findMany = orig.notifFindMany;
     prisma.notification.findFirst = orig.notifFindFirst;
     prisma.notification.count = orig.notifCount;
@@ -223,8 +241,8 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
   });
 
   it('routes real-time Socket.IO events to Admin & Worker rooms and creates staff notifications', async () => {
-    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0 });
-    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0 });
+    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0, tid: 'tenant-1' });
+    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0, tid: 'tenant-1' });
 
     const adminSocket: ClientSocket = ioClient(baseUrl, {
       extraHeaders: { Cookie: `${AUTH_COOKIE_NAME}=${adminToken}` },
@@ -250,14 +268,14 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
       adminSocket.once('audit:created', () => resolve())
     );
 
-    emitOrderUpdated({
+    emitOrderUpdated('tenant-1', {
       order_id: 'ord-1',
       order_number: 'ORD-20261216-0001',
       party_id: 'party-1',
       status: 'BILLED',
     });
-    emitInventoryUpdated();
-    emitAuditCreated({
+    emitInventoryUpdated('tenant-1');
+    emitAuditCreated('tenant-1', {
       id: 'log-2',
       actor_id: 'worker-1',
       action_type: 'BILL_ORDER',
@@ -275,6 +293,7 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
     workerSocket.disconnect();
 
     await notifyOrderCreated({
+      tenantId: 'tenant-1',
       orderId: 'ord-1',
       orderNumber: 'ORD-20261216-0001',
       partyId: 'party-1',
@@ -282,6 +301,7 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
       actorId: 'worker-1',
     });
     await notifyOrderBilled({
+      tenantId: 'tenant-1',
       orderId: 'ord-1',
       orderNumber: 'ORD-20261216-0001',
       partyId: 'party-1',
@@ -291,6 +311,7 @@ describe('Module 7: Real-Time Socket.IO Sync, Staff Notifications & Admin Audit 
       actorId: 'worker-1',
     });
     await notifyOrderDispatched({
+      tenantId: 'tenant-1',
       orderId: 'ord-1',
       orderNumber: 'ORD-20261216-0001',
       partyId: 'party-1',

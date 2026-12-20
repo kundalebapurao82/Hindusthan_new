@@ -163,17 +163,19 @@ export async function verifyUploadedImagesMagicBytes(
         }
 
         const folder = path.basename(path.dirname(file.path));
-        if (ALLOWED_UPLOAD_FOLDERS.has(folder)) {
+        if (ALLOWED_UPLOAD_FOLDERS.has(folder) && req.tenantId) {
           const mimeType = EXT_TO_MIME[verifiedExt];
           const fileBuffer = await fs.promises.readFile(file.path);
           await prisma.uploadedAsset.upsert({
             where: {
-              folder_filename: {
+              tenant_id_folder_filename: {
+                tenant_id: req.tenantId,
                 folder,
                 filename: file.filename,
               },
             },
             create: {
+              tenant_id: req.tenantId,
               folder,
               filename: file.filename,
               mime_type: mimeType,
@@ -263,12 +265,10 @@ export async function guardServedUploadFile(
     const parts = normalizedRel.split('/');
     if (parts.length === 2 && ALLOWED_UPLOAD_FOLDERS.has(parts[0]) && parts[1] === path.basename(parts[1])) {
       try {
-        const asset = await prisma.uploadedAsset.findUnique({
+        const asset = await prisma.uploadedAsset.findFirst({
           where: {
-            folder_filename: {
-              folder: parts[0],
-              filename: parts[1],
-            },
+            folder: parts[0],
+            filename: parts[1],
           },
           select: {
             mime_type: true,
@@ -306,7 +306,8 @@ export async function guardServedUploadFile(
 }
 
 export async function readStoredUploadBuffer(
-  publicUrl: string | null | undefined
+  publicUrl: string | null | undefined,
+  tenantId?: string
 ): Promise<Buffer | null> {
   if (!publicUrl || !publicUrl.startsWith('/uploads/')) return null;
   const rel = publicUrl.slice('/uploads/'.length).replace(/^\/+/, '');
@@ -330,8 +331,12 @@ export async function readStoredUploadBuffer(
   }
 
   try {
-    const asset = await prisma.uploadedAsset.findUnique({
-      where: { folder_filename: { folder, filename } },
+    const asset = await prisma.uploadedAsset.findFirst({
+      where: {
+        ...(tenantId ? { tenant_id: tenantId } : {}),
+        folder,
+        filename,
+      },
       select: { data: true },
     });
     if (!asset) return null;

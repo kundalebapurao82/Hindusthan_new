@@ -3,11 +3,15 @@ import { emitAuditCreated } from '../lib/socketHub';
 import { HttpError } from '../utils/httpError';
 import { partyUpsertSchema } from '../validators/authSchemas';
 
-export async function listParties(options: { includeInactive?: boolean; search?: string; includeCounts?: boolean } = {}) {
+export async function listParties(
+  tenantId: string,
+  options: { includeInactive?: boolean; search?: string; includeCounts?: boolean } = {}
+) {
   const q = options.search?.trim();
   const includeCounts = options.includeCounts !== false;
   const parties = await prisma.party.findMany({
     where: {
+      tenant_id: tenantId,
       ...(options.includeInactive ? {} : { is_active: true }),
       ...(q
         ? {
@@ -55,12 +59,13 @@ export async function listParties(options: { includeInactive?: boolean; search?:
   });
 }
 
-export async function createPartyRecord(rawBody: unknown, actorId: string) {
+export async function createPartyRecord(tenantId: string, rawBody: unknown, actorId: string) {
   const parsed = partyUpsertSchema.parse(rawBody);
 
   const created = await prisma.$transaction(async (tx) => {
     const party = await tx.party.create({
       data: {
+        tenant_id: tenantId,
         firm_name: parsed.firm_name,
         owner_name: parsed.owner_name,
         mobile: parsed.mobile,
@@ -76,6 +81,7 @@ export async function createPartyRecord(rawBody: unknown, actorId: string) {
 
     const logEntry = await tx.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: actorId,
         action_type: 'CREATE_PARTY',
         entity_type: 'PARTY',
@@ -91,7 +97,7 @@ export async function createPartyRecord(rawBody: unknown, actorId: string) {
     return { party, logEntry };
   });
 
-  emitAuditCreated({
+  emitAuditCreated(tenantId, {
     id: created.logEntry.id,
     actor_id: actorId,
     action_type: 'CREATE_PARTY',
@@ -108,8 +114,15 @@ export async function createPartyRecord(rawBody: unknown, actorId: string) {
   };
 }
 
-export async function updatePartyRecord(partyId: string, rawBody: unknown, actorId: string) {
-  const existing = await prisma.party.findUnique({ where: { id: partyId } });
+export async function updatePartyRecord(
+  tenantId: string,
+  partyId: string,
+  rawBody: unknown,
+  actorId: string
+) {
+  const existing = await prisma.party.findFirst({
+    where: { id: partyId, tenant_id: tenantId },
+  });
   if (!existing) {
     throw new HttpError(404, 'Party not found');
   }
@@ -138,6 +151,7 @@ export async function updatePartyRecord(partyId: string, rawBody: unknown, actor
 
     const logEntry = await tx.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: actorId,
         action_type: 'UPDATE_PARTY',
         entity_type: 'PARTY',
@@ -152,7 +166,7 @@ export async function updatePartyRecord(partyId: string, rawBody: unknown, actor
     return { party, logEntry };
   });
 
-  emitAuditCreated({
+  emitAuditCreated(tenantId, {
     id: updated.logEntry.id,
     actor_id: actorId,
     action_type: 'UPDATE_PARTY',
@@ -169,10 +183,10 @@ export async function updatePartyRecord(partyId: string, rawBody: unknown, actor
   };
 }
 
-export async function deletePartyRecord(partyId: string, actorId: string) {
+export async function deletePartyRecord(tenantId: string, partyId: string, actorId: string) {
   const res = await prisma.$transaction(async (tx) => {
-    const existing = await tx.party.findUnique({
-      where: { id: partyId },
+    const existing = await tx.party.findFirst({
+      where: { id: partyId, tenant_id: tenantId },
       select: { id: true, firm_name: true },
     });
     if (!existing) {
@@ -180,8 +194,8 @@ export async function deletePartyRecord(partyId: string, actorId: string) {
     }
 
     const [ordersCount, pendingCount] = await Promise.all([
-      tx.order.count({ where: { party_id: partyId } }),
-      tx.pendingOrderItem.count({ where: { party_id: partyId } }),
+      tx.order.count({ where: { party_id: partyId, tenant_id: tenantId } }),
+      tx.pendingOrderItem.count({ where: { party_id: partyId, tenant_id: tenantId } }),
     ]);
 
     if (ordersCount > 0 || pendingCount > 0) {
@@ -195,6 +209,7 @@ export async function deletePartyRecord(partyId: string, actorId: string) {
 
     const logEntry = await tx.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: actorId,
         action_type: 'DELETE_PARTY',
         entity_type: 'PARTY',
@@ -206,7 +221,7 @@ export async function deletePartyRecord(partyId: string, actorId: string) {
     return { existing, logEntry };
   });
 
-  emitAuditCreated({
+  emitAuditCreated(tenantId, {
     id: res.logEntry.id,
     actor_id: actorId,
     action_type: 'DELETE_PARTY',

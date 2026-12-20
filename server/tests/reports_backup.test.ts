@@ -23,10 +23,10 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
     transport_name: 'VRL',
     terms_of_payment: 'Immediate / UPI',
     seller: {
-      firm_name: 'M/S Hindustan-Brassiers',
-      address: 'Kolhapur',
+      firm_name: 'Shree Laxmi Garments',
+      address: 'Pune',
       state: 'Maharashtra',
-      gstin: '27ABNPV4430D1ZJ',
+      gstin: '27ABCDE1234F1Z5',
       email: null,
       mobile: null,
       logo_url: null,
@@ -38,8 +38,8 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
       gstin: '27ABCDE1234F1Z5',
       mobile: '9822012345',
       email: null,
-      bill_address: 'Kolhapur',
-      ship_address: 'Kolhapur',
+      bill_address: 'Pune',
+      ship_address: 'Pune',
       state: 'Maharashtra',
       shop_id_opt: null,
     },
@@ -162,8 +162,19 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
   const origBackupUrl = env.SUPABASE_BACKUP_DATABASE_URL;
 
   before(async () => {
+    const tenant = {
+      id: 'tenant-1',
+      slug: 'shree-laxmi',
+      shop_name: 'Shree Laxmi Garments',
+      status: 'ACTIVE',
+      plan: 'FREE_TRIAL',
+      trial_ends_at: null,
+      shop_settings: null,
+    };
     mockUsers.set('admin-1', {
       id: 'admin-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'admin',
       role: Role.ADMIN,
       mobile: null,
@@ -173,6 +184,8 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
     });
     mockUsers.set('worker-1', {
       id: 'worker-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'worker01',
       role: Role.WORKER,
       mobile: '9876543210',
@@ -215,7 +228,7 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
       return row;
     };
     (prisma.shopSettings as unknown as Record<string, unknown>).findMany = async () => [
-      { firm_name: 'M/S Hindustan-Brassiers' },
+      { firm_name: 'Shree Laxmi Garments' },
     ];
     (prisma.workerProfile as unknown as Record<string, unknown>).findMany = async () => [];
     (prisma.party as unknown as Record<string, unknown>).findMany = async () => [];
@@ -270,8 +283,8 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
   });
 
   it('allows ADMIN-only database backup status, local JSON export & graceful unconfigured Supabase response', async () => {
-    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0 });
-    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0 });
+    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0, tid: 'tenant-1' });
+    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0, tid: 'tenant-1' });
 
     const workerBlocked = await fetch(`${baseUrl}/api/admin/backup/status`, {
       headers: { Cookie: `${AUTH_COOKIE_NAME}=${workerToken}` },
@@ -295,7 +308,7 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
     assert.equal(dlRes.status, 200);
     assert.ok(dlRes.headers.get('content-type')?.includes('application/json'));
     const dlJson = (await dlRes.json()) as { firm: string; tables: Record<string, unknown> };
-    assert.equal(dlJson.firm, 'M/S Hindustan-Brassiers');
+    assert.equal(dlJson.firm, 'Shree Laxmi Garments');
     assert.ok(dlJson.tables.parties);
 
     const statusRes = await fetch(`${baseUrl}/api/admin/backup/status`, {

@@ -5,6 +5,8 @@ import { ApiError, apiFetch } from '../../lib/api';
 import { fetchApiPdf } from '../../lib/pdfDownload';
 import { useBackClose } from '../../hooks/useBackClose';
 import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { TableRowsSkeleton } from '../../components/ui/Skeleton';
 import { BillSaveControls } from '../../components/BillSaveControls';
 import { CreditNoteFormModal } from '../../components/CreditNoteFormModal';
 import { safePdfName } from '../../lib/billSaver';
@@ -98,57 +100,72 @@ export function CreditNotesPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <FileMinus className="w-5 h-5 text-amberB2B" />
-          <h2 className="text-lg font-bold text-navy">Credit Notes</h2>
-        </div>
-        {canCreate && (
-          <button
-            type="button"
-            onClick={() => setFormOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-navy hover:bg-navy-light text-white text-xs font-bold"
-          >
-            <Plus className="w-4 h-4" /> New credit note
-          </button>
-        )}
-      </div>
+      <PageHeader
+        icon={FileMinus}
+        title="Credit Notes"
+        subtitle="Record sales returns, auto-restock packs, and export GST credit note PDFs"
+        actions={
+          canCreate ? (
+            <button
+              type="button"
+              onClick={() => setFormOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs sm:text-sm font-semibold shadow-xs transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              + New Credit Note
+            </button>
+          ) : undefined
+        }
+      />
 
-
-      <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
-        <label className="block">
-          <span className="block text-[11px] font-semibold text-slate-600 mb-0.5">Search</span>
+      <div className="bg-white border border-slate-200/80 rounded-2xl shadow-xs p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+        <div>
+          <label className="block text-xs font-semibold text-slate-600 mb-1">Search</label>
           <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
-              className="w-full pl-8 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
+              className="w-full h-[38px] pl-9 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
               placeholder="Credit note or party"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
           </div>
-        </label>
-        <div>
-          <span className="block text-[11px] font-semibold text-slate-600 mb-0.5">From</span>
-          <CustomDatePicker ariaLabel="From date" value={dateFrom} onChange={setDateFrom} placeholder="dd-mm-yyyy" />
         </div>
         <div>
-          <span className="block text-[11px] font-semibold text-slate-600 mb-0.5">To</span>
-          <CustomDatePicker ariaLabel="To date" value={dateTo} onChange={setDateTo} placeholder="dd-mm-yyyy" />
+          <CustomDatePicker
+            label="From Date"
+            ariaLabel="From date"
+            value={dateFrom}
+            onChange={setDateFrom}
+            placeholder="dd-mm-yyyy"
+          />
         </div>
-        <label className="block">
-          <span className="block text-[11px] font-semibold text-slate-600 mb-0.5">Status</span>
-          <select className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <div>
+          <CustomDatePicker
+            label="To Date"
+            ariaLabel="To date"
+            value={dateTo}
+            onChange={setDateTo}
+            placeholder="dd-mm-yyyy"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-slate-600 mb-1">Status</label>
+          <select
+            className="w-full h-[38px] px-3 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+          >
             <option value="">All</option>
             <option value="ACTIVE">Active</option>
             <option value="CANCELLED">Cancelled</option>
           </select>
-        </label>
+        </div>
       </div>
 
-      <section className="bg-white border border-slate-200 rounded-xl shadow-sm">
+      <section className="bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden">
         {isLoading ? (
-          <div className="py-10 text-center text-sm text-slate-500">Loading credit notes…</div>
+          <TableRowsSkeleton rows={6} cols={5} />
         ) : error ? (
           <div className="m-3 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">
             {error instanceof ApiError ? error.message : 'Unable to load credit notes'}

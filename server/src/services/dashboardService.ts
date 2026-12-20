@@ -56,7 +56,7 @@ function createLast6MonthBuckets(y: number, m: number) {
   return { months, monthIndexMap };
 }
 
-export async function getDashboardSummary(now: Date = new Date()) {
+export async function getDashboardSummary(tenantId: string, now: Date = new Date()) {
   const {
     y,
     m,
@@ -74,32 +74,38 @@ export async function getDashboardSummary(now: Date = new Date()) {
     monthlyBilled,
     monthlyDispatched,
     chartOrders,
+    productCount,
+    partyCount,
   ] = await Promise.all([
     prisma.order.count({
-      where: { status: OrderStatus.TO_BILL },
+      where: { tenant_id: tenantId, status: OrderStatus.TO_BILL },
     }),
     prisma.order.count({
-      where: { status: OrderStatus.BILLED },
+      where: { tenant_id: tenantId, status: OrderStatus.BILLED },
     }),
     prisma.order.count({
       where: {
+        tenant_id: tenantId,
         status: OrderStatus.DISPATCHED,
         dispatched_at: { gte: todayStart, lt: tomorrowStart },
       },
     }),
     prisma.order.count({
       where: {
+        tenant_id: tenantId,
         billed_at: { gte: monthStart, lt: nextMonthStart },
       },
     }),
     prisma.order.count({
       where: {
+        tenant_id: tenantId,
         status: OrderStatus.DISPATCHED,
         dispatched_at: { gte: monthStart, lt: nextMonthStart },
       },
     }),
     prisma.order.findMany({
       where: {
+        tenant_id: tenantId,
         OR: [
           { billed_at: { gte: sixMonthsStart, lt: nextMonthStart } },
           { dispatched_at: { gte: sixMonthsStart, lt: nextMonthStart } },
@@ -111,6 +117,8 @@ export async function getDashboardSummary(now: Date = new Date()) {
         dispatched_at: true,
       },
     }),
+    prisma.product.count({ where: { tenant_id: tenantId } }),
+    prisma.party.count({ where: { tenant_id: tenantId } }),
   ]);
 
   const { months, monthIndexMap } = createLast6MonthBuckets(y, m);
@@ -136,6 +144,10 @@ export async function getDashboardSummary(now: Date = new Date()) {
     dispatchedToday,
     monthlyBilled,
     monthlyDispatched,
+    setupCounts: {
+      products: productCount,
+      parties: partyCount,
+    },
     monthlyChart: months.map((bucket) => ({
       month: bucket.month,
       billed: bucket.primaryIds.size,

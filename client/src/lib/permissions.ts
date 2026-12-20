@@ -35,7 +35,6 @@ export type Permission =
 
 export function userHasPermission(user: AuthUser | null | undefined, permission: Permission): boolean {
   if (!user) return false;
-  if (user.role === 'SUPER_ADMIN') return true;
   return (user.permissions ?? []).includes(permission);
 }
 

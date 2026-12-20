@@ -17,6 +17,7 @@ import { portalRouter } from './routes/portalRoutes';
 import { creditNoteRouter } from './routes/creditNoteRoutes';
 import { reportRouter } from './routes/reportRoutes';
 import { accountingRouter } from './routes/accountingRoutes';
+import { platformRouter } from './routes/platformRoutes';
 import { guardServedUploadFile, UPLOADS_ROOT } from './services/storageService';
 import { HttpError } from './utils/httpError';
 
@@ -58,8 +59,6 @@ export function createApp() {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      firm: 'M/S Hindustan-Brassiers',
-      gstin: '27ABNPV4430D1ZJ',
       timestamp: new Date().toISOString(),
     });
   });
@@ -83,6 +82,7 @@ export function createApp() {
   app.use('/api/credit-notes', creditNoteRouter);
   app.use('/api/reports', reportRouter);
   app.use('/api/accounting', accountingRouter);
+  app.use('/api/platform', platformRouter);
   app.use('/api', portalRouter);
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

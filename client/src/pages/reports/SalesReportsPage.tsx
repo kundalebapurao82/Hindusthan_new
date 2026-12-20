@@ -9,6 +9,8 @@ import {
   type ReportFilterState,
 } from '../../components/ReportFilterBar';
 import { fmtInr } from '../../lib/invoiceSummary';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { CardGridSkeleton, TableRowsSkeleton } from '../../components/ui/Skeleton';
 
 interface Bucket {
   key: string;
@@ -113,48 +115,57 @@ export function SalesReportsPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <TrendingUp className="w-5 h-5 text-amberB2B" />
-          <div>
-            <h2 className="text-lg font-bold text-navy">Sales Overview</h2>
-            {data && <p className="text-[11px] text-slate-500">{data.range.label} • {data.range.from} to {data.range.to}</p>}
+      <PageHeader
+        icon={TrendingUp}
+        title="Sales Overview"
+        subtitle={
+          data
+            ? `${data.range.label} • ${data.range.from} to ${data.range.to}`
+            : 'Period breakdown by product, party, category, and date'
+        }
+        actions={
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={!query || exporting !== null}
+              onClick={() => void runExport('csv')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:bg-slate-100 disabled:text-slate-400"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              {exporting === 'csv' ? 'Exporting…' : 'Excel (CSV)'}
+            </button>
+            <button
+              type="button"
+              disabled={!query || exporting !== null}
+              onClick={() => void runExport('pdf')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1E3A5F] hover:bg-[#162D4A] text-white text-xs font-semibold disabled:bg-slate-200 disabled:text-slate-400"
+            >
+              <FileDown className="w-4 h-4" />
+              {exporting === 'pdf' ? 'Exporting…' : 'PDF'}
+            </button>
           </div>
-        </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            disabled={!query || exporting !== null}
-            onClick={() => void runExport('csv')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-navy disabled:opacity-50"
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            {exporting === 'csv' ? 'Exporting…' : 'Excel (CSV)'}
-          </button>
-          <button
-            type="button"
-            disabled={!query || exporting !== null}
-            onClick={() => void runExport('pdf')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-navy hover:bg-navy-light text-white text-xs font-semibold disabled:opacity-50"
-          >
-            <FileDown className="w-4 h-4" />
-            {exporting === 'pdf' ? 'Exporting…' : 'PDF'}
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       <ReportFilterBar value={filters} onChange={setFilters} />
 
       {exportError && (
-        <div className="rounded-lg bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700">{exportError}</div>
+        <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700">{exportError}</div>
       )}
 
       {error ? (
-        <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
+        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
           {error instanceof ApiError ? error.message : 'Unable to load the report'}
         </div>
       ) : isLoading || !k ? (
-        query !== null && <div className="py-10 text-center text-sm text-slate-500">Loading report…</div>
+        query !== null && (
+          <div className="space-y-4">
+            <CardGridSkeleton count={2} colsClass="grid-cols-2 max-w-xl" />
+            <div className="rounded-2xl border border-slate-200/80 bg-white">
+              <TableRowsSkeleton rows={5} cols={4} />
+            </div>
+          </div>
+        )
       ) : (
         <div className={`space-y-4 ${isFetching ? 'opacity-70' : ''}`}>
           <div className="grid grid-cols-2 gap-2.5 max-w-xl">

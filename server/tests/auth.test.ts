@@ -16,6 +16,16 @@ import {
 // In-memory mock state for Prisma user & otpToken delegates
 interface MockUser {
   id: string;
+  tenant_id: string | null;
+  tenant?: {
+    id: string;
+    slug: string;
+    shop_name: string;
+    status: string;
+    plan: string;
+    trial_ends_at: null;
+    shop_settings: null;
+  };
   username: string;
   password_hash: string;
   role: Role;
@@ -58,8 +68,20 @@ describe('Module 2: Auth, RBAC, Onboarding & Mobile OTP', () => {
   before(async () => {
     const hash = await bcrypt.hash('Pass@1234', 10);
 
+    const tenant = {
+      id: 'tenant-1',
+      slug: 'shree-laxmi',
+      shop_name: 'Shree Laxmi Garments',
+      status: 'ACTIVE',
+      plan: 'FREE_TRIAL',
+      trial_ends_at: null,
+      shop_settings: null,
+    };
+
     users.set('admin-1', {
       id: 'admin-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'admin',
       password_hash: hash,
       role: Role.ADMIN,
@@ -72,6 +94,8 @@ describe('Module 2: Auth, RBAC, Onboarding & Mobile OTP', () => {
 
     users.set('worker-1', {
       id: 'worker-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'worker01',
       password_hash: hash,
       role: Role.WORKER,
@@ -84,6 +108,8 @@ describe('Module 2: Auth, RBAC, Onboarding & Mobile OTP', () => {
 
     users.set('worker-incomplete', {
       id: 'worker-incomplete',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'wrk_new',
       password_hash: hash,
       role: Role.WORKER,
@@ -248,14 +274,14 @@ describe('Module 2: Auth, RBAC, Onboarding & Mobile OTP', () => {
     const party = partyUpsertSchema.parse({
       owner_name: 'Rajesh Patil',
       firm_name: 'Patil Garments',
-      gstin: '27abnpv4430d1zj',
+      gstin: '27abcde1234f1z5',
       mobile: '9876543210',
       email: 'patil@example.com',
-      bill_address: 'Main Road, Kolhapur',
-      ship_address: 'Main Road, Kolhapur',
+      bill_address: 'Main Road, Pune',
+      ship_address: 'Main Road, Pune',
       state: 'Maharashtra',
     });
-    assert.equal(party.gstin, '27ABNPV4430D1ZJ');
+    assert.equal(party.gstin, '27ABCDE1234F1Z5');
 
     const partyNoGstin = partyUpsertSchema.parse({
       owner_name: 'Rajesh Patil',
@@ -263,8 +289,8 @@ describe('Module 2: Auth, RBAC, Onboarding & Mobile OTP', () => {
       gstin: '',
       mobile: '9876543210',
       email: 'patil@example.com',
-      bill_address: 'Main Road, Kolhapur',
-      ship_address: 'Main Road, Kolhapur',
+      bill_address: 'Main Road, Pune',
+      ship_address: 'Main Road, Pune',
       state: 'Maharashtra',
     });
     assert.equal(partyNoGstin.gstin, '');
@@ -273,7 +299,7 @@ describe('Module 2: Auth, RBAC, Onboarding & Mobile OTP', () => {
       full_name: 'Suresh Kale',
       mobile: '09876543210',
       email: 'suresh@example.com',
-      address: 'Gandhinagar, Kolhapur',
+      address: 'Market Yard, Pune',
     });
     assert.equal(wrk.mobile, '9876543210');
   });
@@ -456,7 +482,7 @@ describe('Module 2: Auth, RBAC, Onboarding & Mobile OTP', () => {
         full_name: 'Suresh Kale Updated',
         mobile: '9876543210',
         email: 'suresh.updated@example.com',
-        address: '123 Station Road, Kolhapur',
+        address: '123 Station Road, Pune',
       }),
     });
     assert.equal(okWorkerPatch.status, 200);
@@ -474,10 +500,10 @@ describe('Module 2: Auth, RBAC, Onboarding & Mobile OTP', () => {
         Cookie: `${AUTH_COOKIE_NAME}=${adminToken}`,
       },
       body: JSON.stringify({
-        full_name: 'Hindustan Owner',
+        full_name: 'Shop Owner',
         mobile: '9822098220',
-        email: 'owner@hindustan.test',
-        address: 'Laxmipuri, Kolhapur',
+        email: 'owner@wholesale.test',
+        address: 'Market Yard, Pune',
       }),
     });
     assert.equal(okAdminPatch.status, 200);
@@ -486,6 +512,6 @@ describe('Module 2: Auth, RBAC, Onboarding & Mobile OTP', () => {
     };
     assert.equal(okAdminJson.user.username, 'admin');
     assert.equal(okAdminJson.user.mobile, '9822098220');
-    assert.equal(okAdminJson.user.worker_profile.full_name, 'Hindustan Owner');
+    assert.equal(okAdminJson.user.worker_profile.full_name, 'Shop Owner');
   });
 });

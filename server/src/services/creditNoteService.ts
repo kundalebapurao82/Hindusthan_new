@@ -60,9 +60,9 @@ async function creditedByInvoiceItem(
 }
 
 /** Remaining creditable quantity & value per invoice line (for the create form). */
-export async function getCreditableInvoice(invoiceId: string) {
-  const invoice = await prisma.salesInvoice.findUnique({
-    where: { id: invoiceId },
+export async function getCreditableInvoice(tenantId: string, invoiceId: string) {
+  const invoice = await prisma.salesInvoice.findFirst({
+    where: { id: invoiceId, tenant_id: tenantId },
     include: {
       items: { orderBy: { created_at: 'asc' } },
       order: {
@@ -81,7 +81,7 @@ export async function getCreditableInvoice(invoiceId: string) {
       invoice.items.map((i) => i.id)
     ),
     prisma.creditNote.aggregate({
-      where: { invoice_id: invoiceId, status: CreditNoteStatus.ACTIVE },
+      where: { invoice_id: invoiceId, tenant_id: tenantId, status: CreditNoteStatus.ACTIVE },
       _sum: { total_amount: true },
     }),
   ]);
@@ -148,13 +148,15 @@ export function resolveNoteDate(raw: string | undefined, now: Date = new Date())
   return new Date(raw);
 }
 
-export async function createCreditNote(actorId: string, rawBody: unknown) {
+export async function createCreditNote(tenantId: string, actorId: string, rawBody: unknown) {
   const parsed = createCreditNoteSchema.parse(rawBody);
   const noteDate = resolveNoteDate(parsed.note_date);
 
   const result = await prisma.$transaction(
     async (tx) => {
-      const party = await tx.party.findUnique({ where: { id: parsed.party_id } });
+      const party = await tx.party.findFirst({
+        where: { id: parsed.party_id, tenant_id: tenantId },
+      });
       if (!party) throw new HttpError(404, 'Party not found');
 
       const seen = new Set<string>();
@@ -163,7 +165,7 @@ export async function createCreditNote(actorId: string, rawBody: unknown) {
         seen.add(it.variant_id);
       }
       const variants = await tx.productVariant.findMany({
-        where: { id: { in: [...seen] } },
+        where: { id: { in: [...seen] }, tenant_id: tenantId },
         include: { product: { include: { company: { select: { name: true } } } } },
       });
       const byId = new Map(variants.map((v) => [v.id, v]));
@@ -199,19 +201,24 @@ export async function createCreditNote(actorId: string, rawBody: unknown) {
           mobile: string | null;
         }>
       >(
-        Prisma.sql`SELECT credit_note_prefix, credit_note_seq, invoice_fy, firm_name, address, state, gstin, mobile FROM "shop_settings" WHERE id = 1 FOR UPDATE`
+        Prisma.sql`SELECT credit_note_prefix, credit_note_seq, invoice_fy, firm_name, address, state, gstin, mobile FROM "shop_settings" WHERE tenant_id = ${tenantId} FOR UPDATE`
       );
       const settings = settingsRows[0];
       if (!settings) throw new HttpError(500, 'Shop settings not configured');
       const creditNoteNo = `${settings.credit_note_prefix}/${settings.credit_note_seq}/${settings.invoice_fy}`;
-      const clash = await tx.creditNote.findUnique({ where: { credit_note_no: creditNoteNo } });
+      const clash = await tx.creditNote.findUnique({
+        where: { tenant_id_credit_note_no: { tenant_id: tenantId, credit_note_no: creditNoteNo } },
+      });
       if (clash) {
         throw new HttpError(
           409,
           `Credit note number ${creditNoteNo} already exists. Update the credit note numbering in GST settings.`
         );
       }
-      await tx.shopSettings.update({ where: { id: 1 }, data: { credit_note_seq: { increment: 1 } } });
+      await tx.shopSettings.update({
+        where: { tenant_id: tenantId },
+        data: { credit_note_seq: { increment: 1 } },
+      });
 
       const snapshot = {
         credit_note_no: creditNoteNo,
@@ -275,6 +282,7 @@ export async function createCreditNote(actorId: string, rawBody: unknown) {
 
       const note = await tx.creditNote.create({
         data: {
+          tenant_id: tenantId,
           credit_note_no: creditNoteNo,
           invoice_id: null,
           party_id: party.id,
@@ -291,6 +299,7 @@ export async function createCreditNote(actorId: string, rawBody: unknown) {
           created_by: actorId,
           items: {
             create: lines.map((l) => ({
+              tenant_id: tenantId,
               variant_id: l.v.id,
               packs: l.packs,
               qty_pcs: l.qty_pcs,
@@ -317,6 +326,7 @@ export async function createCreditNote(actorId: string, rawBody: unknown) {
         ),
         tx.activityLog.create({
           data: {
+            tenant_id: tenantId,
             actor_id: actorId,
             action_type: 'CREATE_CREDIT_NOTE',
             entity_type: 'CREDIT_NOTE',
@@ -336,7 +346,7 @@ export async function createCreditNote(actorId: string, rawBody: unknown) {
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted }
   );
 
-  emitAuditCreated({
+  emitAuditCreated(tenantId, {
     id: result.logEntry.id,
     actor_id: actorId,
     action_type: 'CREATE_CREDIT_NOTE',
@@ -345,19 +355,20 @@ export async function createCreditNote(actorId: string, rawBody: unknown) {
     details_json: result.logEntry.details_json,
     timestamp: result.logEntry.timestamp.toISOString(),
   });
-  if (result.restocked.length > 0) emitInventoryUpdated();
+  if (result.restocked.length > 0) emitInventoryUpdated(tenantId);
 
   return {
-    credit_note: await getCreditNoteDetail(result.note.id),
+    credit_note: await getCreditNoteDetail(tenantId, result.note.id),
     warning: null,
   };
 }
 
 /** Party suggestions for the credit note form (type-ahead). */
-export async function searchCreditNoteParties(q: string | undefined) {
+export async function searchCreditNoteParties(tenantId: string, q: string | undefined) {
   const term = (q ?? '').trim();
   const parties = await prisma.party.findMany({
     where: {
+      tenant_id: tenantId,
       is_active: true,
       ...(term
         ? {
@@ -380,10 +391,11 @@ export async function searchCreditNoteParties(q: string | undefined) {
  * Product suggestions (company, product, size, MRP) for the credit note form. Every word typed
  * must match the company name, product name or size, e.g. "lacy xl".
  */
-export async function searchCreditNoteProducts(q: string | undefined) {
+export async function searchCreditNoteProducts(tenantId: string, q: string | undefined) {
   const words = (q ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
   const variants = await prisma.productVariant.findMany({
     where: {
+      tenant_id: tenantId,
       AND: words.map((w) => ({
         OR: [
           { product: { name: { contains: w, mode: 'insensitive' as const } } },
@@ -409,18 +421,23 @@ export async function searchCreditNoteProducts(q: string | undefined) {
   }));
 }
 
-export async function cancelCreditNote(noteId: string, actorId: string, rawBody: unknown) {
+export async function cancelCreditNote(
+  tenantId: string,
+  noteId: string,
+  actorId: string,
+  rawBody: unknown
+) {
   const parsed = cancelCreditNoteSchema.parse(rawBody);
   const result = await prisma.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ id: string; status: CreditNoteStatus }>>(
-      Prisma.sql`SELECT id, status FROM "credit_notes" WHERE id = ${noteId} FOR UPDATE`
+      Prisma.sql`SELECT id, status FROM "credit_notes" WHERE id = ${noteId} AND tenant_id = ${tenantId} FOR UPDATE`
     );
     if (!locked[0]) throw new HttpError(404, 'Credit note not found');
     if (locked[0].status === CreditNoteStatus.CANCELLED) {
       throw new HttpError(409, 'Credit note is already cancelled');
     }
-    const note = await tx.creditNote.findUnique({
-      where: { id: noteId },
+    const note = await tx.creditNote.findFirst({
+      where: { id: noteId, tenant_id: tenantId },
       include: { items: { include: { invoice_item: true, variant: { include: { product: true } } } } },
     });
     if (!note) throw new HttpError(404, 'Credit note not found');
@@ -439,7 +456,7 @@ export async function cancelCreditNote(noteId: string, actorId: string, rawBody:
     if (restockItems.length > 0) {
       const uniqueIds = Array.from(new Set(restockItems.map((it) => it.variantId)));
       const variants = await tx.productVariant.findMany({
-        where: { id: { in: uniqueIds } },
+        where: { id: { in: uniqueIds }, tenant_id: tenantId },
         select: { id: true, stock_packs: true },
       });
       const stockById = new Map(variants.map((v) => [v.id, v.stock_packs]));
@@ -472,6 +489,7 @@ export async function cancelCreditNote(noteId: string, actorId: string, rawBody:
       }),
       tx.activityLog.create({
         data: {
+          tenant_id: tenantId,
           actor_id: actorId,
           action_type: 'CANCEL_CREDIT_NOTE',
           entity_type: 'CREDIT_NOTE',
@@ -482,7 +500,7 @@ export async function cancelCreditNote(noteId: string, actorId: string, rawBody:
     ]);
     return { updated, logEntry, restocked: note.restock };
   });
-  emitAuditCreated({
+  emitAuditCreated(tenantId, {
     id: result.logEntry.id,
     actor_id: actorId,
     action_type: 'CANCEL_CREDIT_NOTE',
@@ -491,13 +509,18 @@ export async function cancelCreditNote(noteId: string, actorId: string, rawBody:
     details_json: result.logEntry.details_json,
     timestamp: result.logEntry.timestamp.toISOString(),
   });
-  if (result.restocked) emitInventoryUpdated();
-  return getCreditNoteDetail(noteId);
+  if (result.restocked) emitInventoryUpdated(tenantId);
+  return getCreditNoteDetail(tenantId, noteId);
 }
 
-export async function updateCreditNoteRemarks(noteId: string, actorId: string, rawBody: unknown) {
+export async function updateCreditNoteRemarks(
+  tenantId: string,
+  noteId: string,
+  actorId: string,
+  rawBody: unknown
+) {
   const parsed = updateCreditNoteSchema.parse(rawBody);
-  const note = await prisma.creditNote.findUnique({ where: { id: noteId } });
+  const note = await prisma.creditNote.findFirst({ where: { id: noteId, tenant_id: tenantId } });
   if (!note) throw new HttpError(404, 'Credit note not found');
   if (note.status === CreditNoteStatus.CANCELLED) {
     throw new HttpError(409, 'A cancelled credit note cannot be edited');
@@ -506,6 +529,7 @@ export async function updateCreditNoteRemarks(noteId: string, actorId: string, r
   await prisma.creditNote.update({ where: { id: noteId }, data: { remarks: parsed.remarks } });
   await prisma.activityLog.create({
     data: {
+      tenant_id: tenantId,
       actor_id: actorId,
       action_type: 'UPDATE_CREDIT_NOTE',
       entity_type: 'CREDIT_NOTE',
@@ -513,7 +537,7 @@ export async function updateCreditNoteRemarks(noteId: string, actorId: string, r
       details_json: { credit_note_no: note.credit_note_no, from: note.remarks, to: parsed.remarks },
     },
   });
-  return getCreditNoteDetail(noteId);
+  return getCreditNoteDetail(tenantId, noteId);
 }
 
 export interface CreditNoteFilters {
@@ -525,8 +549,8 @@ export interface CreditNoteFilters {
   status?: string;
 }
 
-export async function listCreditNotes(filters: CreditNoteFilters) {
-  const where: Prisma.CreditNoteWhereInput = {};
+export async function listCreditNotes(tenantId: string, filters: CreditNoteFilters) {
+  const where: Prisma.CreditNoteWhereInput = { tenant_id: tenantId };
   const and: Prisma.CreditNoteWhereInput[] = [];
   if (filters.partyId) and.push({ party_id: filters.partyId });
   if (filters.invoiceId) and.push({ invoice_id: filters.invoiceId });
@@ -586,9 +610,9 @@ export async function listCreditNotes(filters: CreditNoteFilters) {
   }));
 }
 
-export async function getCreditNoteDetail(noteId: string) {
-  const n = await prisma.creditNote.findUnique({
-    where: { id: noteId },
+export async function getCreditNoteDetail(tenantId: string, noteId: string) {
+  const n = await prisma.creditNote.findFirst({
+    where: { id: noteId, tenant_id: tenantId },
     include: {
       invoice: { select: { invoice_no: true, created_at: true } },
       party: { select: { firm_name: true } },
@@ -598,8 +622,8 @@ export async function getCreditNoteDetail(noteId: string) {
   if (!n) throw new HttpError(404, 'Credit note not found');
   let cancelledBy: string | null = null;
   if (n.cancelled_by) {
-    const u = await prisma.user.findUnique({
-      where: { id: n.cancelled_by },
+    const u = await prisma.user.findFirst({
+      where: { id: n.cancelled_by, tenant_id: tenantId },
       select: { username: true, worker_profile: { select: { full_name: true } } },
     });
     cancelledBy = u?.worker_profile?.full_name ?? u?.username ?? null;

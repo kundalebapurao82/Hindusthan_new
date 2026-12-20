@@ -23,12 +23,11 @@ describe('Module 6: Tax Invoice PDF Engine & Sales Transactions Archive', () => 
     transport_name: 'VRL Logistics',
     terms_of_payment: 'Immediate / UPI',
     seller: {
-      firm_name: 'M/S Hindustan-Brassiers',
-      address:
-        'Shop No. 1, Station Road, Opp. Gurunanak Market, Gandhinagar (Kolhapur), Maharashtra',
+      firm_name: 'Shree Laxmi Garments',
+      address: 'Shop No. 1, Textile Market, Pune, Maharashtra',
       state: 'Maharashtra',
-      gstin: '27ABNPV4430D1ZJ',
-      email: 'sales@hindustanbrassiers.in',
+      gstin: '27ABCDE1234F1Z5',
+      email: 'sales@shreelaxmi.example',
       mobile: '9822000001',
       logo_url: null,
       payment_qr_url: null,
@@ -39,8 +38,8 @@ describe('Module 6: Tax Invoice PDF Engine & Sales Transactions Archive', () => 
       gstin: '27ABCDE1234F1Z5',
       mobile: '9822012345',
       email: 'patil@example.com',
-      bill_address: 'Main Road, Kolhapur',
-      ship_address: 'Main Road, Kolhapur',
+      bill_address: 'Main Road, Pune',
+      ship_address: 'Main Road, Pune',
       state: 'Maharashtra',
       shop_id_opt: 'SHOP-11',
     },
@@ -160,10 +159,22 @@ describe('Module 6: Tax Invoice PDF Engine & Sales Transactions Archive', () => 
   const origUserFindUnique = prisma.user.findUnique;
   const origSalesFindMany = prisma.salesInvoice.findMany;
   const origSalesFindUnique = prisma.salesInvoice.findUnique;
+  const origSalesFindFirst = prisma.salesInvoice.findFirst;
 
   before(async () => {
+    const tenant = {
+      id: 'tenant-1',
+      slug: 'shree-laxmi',
+      shop_name: 'Shree Laxmi Garments',
+      status: 'ACTIVE',
+      plan: 'FREE_TRIAL',
+      trial_ends_at: null,
+      shop_settings: null,
+    };
     mockUsers.set('admin-1', {
       id: 'admin-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'admin',
       role: Role.ADMIN,
       mobile: '9822000001',
@@ -173,6 +184,8 @@ describe('Module 6: Tax Invoice PDF Engine & Sales Transactions Archive', () => 
     });
     mockUsers.set('worker-1', {
       id: 'worker-1',
+      tenant_id: 'tenant-1',
+      tenant,
       username: 'worker01',
       role: Role.WORKER,
       mobile: '9876543210',
@@ -247,6 +260,10 @@ describe('Module 6: Tax Invoice PDF Engine & Sales Transactions Archive', () => 
       where: { id: string };
     }) => mockInvoices.find((inv) => inv.id === args.where.id) ?? null;
 
+    (prisma.salesInvoice as unknown as Record<string, unknown>).findFirst = async (args: {
+      where: { id?: string };
+    }) => mockInvoices.find((inv) => inv.id === args.where?.id) ?? null;
+
     server = http.createServer(createApp());
     await new Promise<void>((resolve) => {
       server.listen(0, '127.0.0.1', () => {
@@ -263,6 +280,7 @@ describe('Module 6: Tax Invoice PDF Engine & Sales Transactions Archive', () => 
     prisma.user.findUnique = origUserFindUnique;
     prisma.salesInvoice.findMany = origSalesFindMany;
     prisma.salesInvoice.findUnique = origSalesFindUnique;
+    prisma.salesInvoice.findFirst = origSalesFindFirst;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
@@ -320,8 +338,8 @@ describe('Module 6: Tax Invoice PDF Engine & Sales Transactions Archive', () => 
   });
 
   it('provides Admin & Worker immediate access to Sales Archive, JSON Preview & PDF immediately on BILLED/DISPATCHED', async () => {
-    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0 });
-    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0 });
+    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0, tid: 'tenant-1' });
+    const adminToken = signAuthToken({ sub: 'admin-1', role: Role.ADMIN, tv: 0, tid: 'tenant-1' });
 
     const workerList = await fetch(`${baseUrl}/api/invoices`, {
       headers: { Cookie: `${AUTH_COOKIE_NAME}=${workerToken}` },
@@ -351,7 +369,7 @@ describe('Module 6: Tax Invoice PDF Engine & Sales Transactions Archive', () => 
   });
 
   it('filters Sales Archive by Date, Party, Invoice No., and Grand Total range', async () => {
-    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0 });
+    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0, tid: 'tenant-1' });
     const today = new Date().toISOString().slice(0, 10);
 
     const byInv = await fetch(`${baseUrl}/api/invoices?invoiceNo=402`, {

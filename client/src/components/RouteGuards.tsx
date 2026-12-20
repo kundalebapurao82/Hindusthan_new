@@ -5,15 +5,31 @@ import { useAuthStore } from '../stores/authStore';
 import { UnauthorizedPage } from '../pages/UnauthorizedPage';
 import { userHasAnyPermission, type Permission } from '../lib/permissions';
 
+function SessionSkeleton() {
+  return (
+    <div className="min-h-screen flex flex-col items-center justify-center bg-[#F8F9FB] px-4">
+      <div className="w-full max-w-sm rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-4">
+        <div className="flex items-center gap-3">
+          <div className="h-9 w-9 rounded-xl bg-slate-200 animate-pulse" />
+          <div className="flex-1 space-y-2">
+            <div className="h-3.5 w-32 rounded bg-slate-200 animate-pulse" />
+            <div className="h-2.5 w-24 rounded bg-slate-100 animate-pulse" />
+          </div>
+        </div>
+        <div className="space-y-2 pt-2">
+          <div className="h-3 w-full rounded bg-slate-100 animate-pulse" />
+          <div className="h-3 w-4/5 rounded bg-slate-100 animate-pulse" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function RequireAuth({ children }: { children: ReactNode }) {
   const { user, initialized } = useAuthStore();
 
   if (!initialized) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-600">
-        Verifying session...
-      </div>
-    );
+    return <SessionSkeleton />;
   }
 
   if (!user) {
@@ -48,11 +64,7 @@ export function HomeRedirect() {
   const { user, initialized } = useAuthStore();
 
   if (!initialized) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-600">
-        Loading...
-      </div>
-    );
+    return <SessionSkeleton />;
   }
 
   if (!user) {

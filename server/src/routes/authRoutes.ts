@@ -5,6 +5,7 @@ import {
   completeUserProfile,
   getCurrentUserProfile,
   loginUser,
+  registerShop,
   requestPasswordOtp,
   resetPasswordWithOtp,
   verifyPasswordOtp,
@@ -26,10 +27,31 @@ const loginRateLimiter = createRateLimiter({
   message: 'Too many login attempts. Please wait a minute.',
 });
 
+const registerRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: 'Too many shop registration attempts. Please try again later.',
+});
+
 const otpRateLimiter = createRateLimiter({
   windowMs: 5 * 60 * 1000,
   max: 15,
   message: 'Too many OTP requests from this IP. Please try again later.',
+});
+
+authRouter.post('/register-shop', registerRateLimiter, async (req, res, next) => {
+  try {
+    const { token, user } = await registerShop(req.body);
+    setAuthCookie(res, token);
+    res.status(201).json({
+      user: {
+        ...user,
+        permissions: await getRolePermissions(user.role, user.tenant_id),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 authRouter.post('/login', loginRateLimiter, async (req, res, next) => {
@@ -37,7 +59,12 @@ authRouter.post('/login', loginRateLimiter, async (req, res, next) => {
     const parsed = loginSchema.parse(req.body);
     const { token, user } = await loginUser(parsed.username, parsed.password);
     setAuthCookie(res, token);
-    res.json({ user: { ...user, permissions: await getRolePermissions(user.role) } });
+    res.json({
+      user: {
+        ...user,
+        permissions: await getRolePermissions(user.role, user.tenant_id),
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -51,8 +78,12 @@ authRouter.post('/logout', (_req, res) => {
 authRouter.get('/me', requireAuth, async (req, res, next) => {
   try {
     const user = await getCurrentUserProfile(req.authUser!.id);
-    // Effective permissions drive the UI; the server re-checks every request independently
-    res.json({ user: { ...user, permissions: await getRolePermissions(user.role) } });
+    res.json({
+      user: {
+        ...user,
+        permissions: await getRolePermissions(user.role, user.tenant_id),
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -61,7 +92,12 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
 authRouter.post('/complete-profile', requireAuth, async (req, res, next) => {
   try {
     const user = await completeUserProfile(req.authUser!.id, req.authUser!.role, req.body);
-    res.json({ user });
+    res.json({
+      user: {
+        ...user,
+        permissions: await getRolePermissions(user.role, user.tenant_id),
+      },
+    });
   } catch (err) {
     next(err);
   }

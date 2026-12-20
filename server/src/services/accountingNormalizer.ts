@@ -1119,6 +1119,7 @@ export function validateAccountingPeriod(
 }
 
 export interface LoadedAccountingDataset {
+  tenantId: string;
   period: AccountingPeriod;
   config: AccountingExportConfig;
   preset: SoftwarePreset;
@@ -1165,10 +1166,10 @@ export async function ensureAccountingConfigColumn(): Promise<void> {
   }
 }
 
-export async function readAccountingConfigSafe(): Promise<AccountingExportConfig> {
+export async function readAccountingConfigSafe(tenantId: string): Promise<AccountingExportConfig> {
   try {
     const row = await prisma.shopSettings.findUnique({
-      where: { id: 1 },
+      where: { tenant_id: tenantId },
       select: { accounting_config_json: true },
     });
     accountingColumnEnsured = true;
@@ -1177,7 +1178,7 @@ export async function readAccountingConfigSafe(): Promise<AccountingExportConfig
     await ensureAccountingConfigColumn();
     try {
       const row = await prisma.shopSettings.findUnique({
-        where: { id: 1 },
+        where: { tenant_id: tenantId },
         select: { accounting_config_json: true },
       });
       return parseAccountingConfig(row?.accounting_config_json);
@@ -1187,27 +1188,33 @@ export async function readAccountingConfigSafe(): Promise<AccountingExportConfig
   }
 }
 
-export async function loadAccountingDataset(filters: AccountingFilterInput): Promise<LoadedAccountingDataset> {
+export async function loadAccountingDataset(
+  tenantId: string,
+  filters: AccountingFilterInput
+): Promise<LoadedAccountingDataset> {
   const period = resolveAccountingPeriod(filters.from, filters.to);
 
   const invoiceWhere: Prisma.SalesInvoiceWhereInput = {
+    tenant_id: tenantId,
     created_at: { gte: period.from, lt: period.to },
     ...(filters.partyId ? { order: { party_id: filters.partyId } } : {}),
   };
 
   const creditNoteWhere: Prisma.CreditNoteWhereInput = {
+    tenant_id: tenantId,
     note_date: { gte: period.from, lt: period.to },
     ...(filters.partyId ? { party_id: filters.partyId } : {}),
   };
 
   const paymentWhere: Prisma.PaymentWhereInput = {
+    tenant_id: tenantId,
     paid_at: { gte: period.from, lt: period.to },
     ...(filters.partyId ? { party_id: filters.partyId } : {}),
   };
 
   const [settings, config, rawInvoices, rawCreditNotes, rawPayments] = await Promise.all([
     prisma.shopSettings.findUnique({
-      where: { id: 1 },
+      where: { tenant_id: tenantId },
       select: {
         firm_name: true,
         address: true,
@@ -1218,7 +1225,7 @@ export async function loadAccountingDataset(filters: AccountingFilterInput): Pro
         gst_rate_high: true,
       },
     }),
-    readAccountingConfigSafe(),
+    readAccountingConfigSafe(tenantId),
     prisma.salesInvoice.findMany({
       where: invoiceWhere,
       orderBy: [{ created_at: 'asc' }, { invoice_no: 'asc' }],
@@ -1356,13 +1363,14 @@ export async function loadAccountingDataset(filters: AccountingFilterInput): Pro
   );
 
   return {
+    tenantId,
     period,
     config,
     preset,
     gstSlab,
     seller: {
-      firmName: settings?.firm_name ?? 'M/S Hindustan-Brassiers',
-      gstin: settings?.gstin ?? '27ABNPV4430D1ZJ',
+      firmName: settings?.firm_name ?? 'My Wholesale Shop',
+      gstin: settings?.gstin ?? '',
       state: settings?.state ?? 'Maharashtra',
       address: settings?.address ?? '',
     },

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { HomeRedirect, RequireAuth, RequirePermission, RequireRole } from './components/RouteGuards';
+import { RequireAuth, RequirePermission, RequireRole } from './components/RouteGuards';
+import { APP_FALLBACK_TITLE, APP_NAME } from './lib/brand';
+import { homePathFor } from './lib/constants';
 import type { Permission } from './lib/permissions';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { LoginPage } from './pages/LoginPage';
@@ -13,18 +15,18 @@ import { AdminInventoryPage } from './pages/admin/AdminInventoryPage';
 import { AdminLayout } from './pages/admin/AdminLayout';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage';
 import { AdminStockUpdatePage } from './pages/admin/AdminStockUpdatePage';
+import { PlatformTenantsPage } from './pages/platform/PlatformTenantsPage';
+import { GraphReportsPage } from './pages/reports/GraphReportsPage';
+import { SalesReportsPage } from './pages/reports/SalesReportsPage';
+import { AccountingReportsPage } from './pages/shared/AccountingReportsPage';
 import { CreateOrderPage } from './pages/shared/CreateOrderPage';
+import { CreditNotesPage } from './pages/shared/CreditNotesPage';
 import { SalesTransactionsPage } from './pages/shared/SalesTransactionsPage';
 import { StaffHomePage } from './pages/shared/StaffHomePage';
-import { CreditNotesPage } from './pages/shared/CreditNotesPage';
-import { SalesReportsPage } from './pages/reports/SalesReportsPage';
-import { GraphReportsPage } from './pages/reports/GraphReportsPage';
-import { AccountingReportsPage } from './pages/shared/AccountingReportsPage';
 import { FulfillmentQueuePage } from './pages/worker/FulfillmentQueuePage';
 import { WorkerInventoryPage } from './pages/worker/WorkerInventoryPage';
 import { WorkerLayout } from './pages/worker/WorkerLayout';
 import { useAuthStore } from './stores/authStore';
-import { homePathFor } from './lib/constants';
 
 const guard = (anyOf: Permission[], element: JSX.Element) => (
   <RequirePermission anyOf={anyOf}>{element}</RequirePermission>
@@ -55,6 +57,11 @@ function AppRoutes() {
     setBootRedirectChecked(true);
   }, [initialized, bootRedirectChecked]);
 
+  useEffect(() => {
+    const firmTitle = user?.shop_settings?.firm_name || user?.tenant?.shop_name;
+    document.title = firmTitle || APP_NAME || APP_FALLBACK_TITLE;
+  }, [user]);
+
   // On page reload / hard reload while logged in, return directly to the user's Home page.
   if (
     initialized &&
@@ -70,17 +77,28 @@ function AppRoutes() {
 
   return (
     <Routes>
-      <Route path="/" element={<HomeRedirect />} />
+      <Route path="/" element={<LoginPage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/onboarding" element={<OnboardingPage />} />
       <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
       <Route
+        path="/platform"
+        element={
+          <RequireAuth>
+            <RequireRole allowedRoles={['SUPER_ADMIN']}>
+              <PlatformTenantsPage />
+            </RequireRole>
+          </RequireAuth>
+        }
+      />
+
+      <Route
         path="/admin"
         element={
           <RequireAuth>
-            <RequireRole allowedRoles={['ADMIN', 'SUPER_ADMIN']}>
+            <RequireRole allowedRoles={['ADMIN']}>
               <AdminLayout />
             </RequireRole>
           </RequireAuth>
@@ -96,7 +114,10 @@ function AppRoutes() {
         <Route path="reports/sales" element={guard(['reports.sales'], <SalesReportsPage />)} />
         <Route path="reports/graphs" element={guard(['reports.graphs'], <GraphReportsPage />)} />
         <Route path="accounting" element={guard(['accounting.export'], <AccountingReportsPage />)} />
-        <Route path="settings" element={guard(['settings.business', 'settings.gst', 'backups.manage'], <AdminSettingsPage />)} />
+        <Route
+          path="settings"
+          element={guard(['settings.business', 'settings.gst', 'backups.manage'], <AdminSettingsPage />)}
+        />
         <Route
           path="accounts"
           element={guard(['parties.manage', 'workers.manage', 'admins.manage'], <AdminAccountsPage />)}
@@ -108,7 +129,7 @@ function AppRoutes() {
         path="/worker"
         element={
           <RequireAuth>
-            <RequireRole allowedRoles={['WORKER', 'ADMIN', 'SUPER_ADMIN']}>
+            <RequireRole allowedRoles={['WORKER', 'ADMIN']}>
               <WorkerLayout />
             </RequireRole>
           </RequireAuth>

@@ -1,23 +1,41 @@
 import type { UserRole } from '../lib/constants';
 
-export interface WorkerProfile {
+export interface TenantSummary {
   id: string;
-  user_id: string;
-  full_name: string;
-  mobile: string;
-  email: string;
+  slug: string;
+  shop_name: string;
+  status: 'ACTIVE' | 'TRIAL' | 'SUSPENDED';
+  plan: string;
+  trial_ends_at?: string | null;
+}
+
+export interface AuthShopSettingsSummary {
+  id: string;
+  firm_name: string;
+  logo_url: string | null;
   address: string;
+  state: string;
+  gstin: string;
+  mobile: string | null;
+  email: string | null;
 }
 
 export interface AuthUser {
   id: string;
   username: string;
   role: UserRole;
+  tenant_id: string | null;
   mobile: string | null;
   profile_completed: boolean;
-  worker_profile: WorkerProfile | null;
-  /** Effective permissions for the user's role (enforced again by the server). */
-  permissions?: string[];
+  is_active: boolean;
+  full_name: string | null;
+  permissions: string[];
+  tenant?: TenantSummary | null;
+  shop_settings?: AuthShopSettingsSummary | null;
+}
+
+export interface LoginResponse {
+  user: AuthUser;
 }
 
 export interface PartyDto {
@@ -32,8 +50,17 @@ export interface PartyDto {
   state: string;
   shop_id_opt: string | null;
   is_active: boolean;
-  orders_count?: number;
-  pending_count?: number;
   created_at?: string;
-  updated_at?: string;
+  orders_count?: number;
+}
+
+export interface ShopRegistrationPayload {
+  shopName: string;
+  ownerName: string;
+  username: string;
+  password: string;
+  mobile: string;
+  state: string;
+  gstin?: string;
+  address?: string;
 }

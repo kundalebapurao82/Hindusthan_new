@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, FilePlus2, Search } from 'lucide-react';
+import { ChevronRight, ClipboardCheck, FilePlus2, Search } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiFetch } from '../../lib/api';
 import { isAdminLike } from '../../lib/constants';
@@ -9,7 +9,7 @@ import {
   MasterPendingPanel,
 } from '../../components/MasterPendingPanel';
 import { OrderDetailModal } from '../../components/OrderDetailModal';
-import { CustomSelect } from '../../components/ui/CustomSelect';
+import { PageHeader } from '../../components/ui/PageHeader';
 import { useAuthStore } from '../../stores/authStore';
 import {
   formatIstDateTime,
@@ -106,60 +106,94 @@ export function FulfillmentQueuePage() {
     queryFn: () => apiFetch<{ count: number }>('/api/pending-items/count'),
   });
 
+  const allOrdersCountQuery = useQuery({
+    queryKey: ['fulfillment-orders', 'ALL', ''],
+    queryFn: () => apiFetch<{ orders: FulfillmentOrderSummary[] }>('/api/fulfillment/orders'),
+    staleTime: 15_000,
+  });
+
   const pendingBadgeCount = pendingCountQuery.data?.count ?? 0;
+  const allOrders = allOrdersCountQuery.data?.orders;
+  const countsByStatus: Record<string, number | undefined> = {
+    TO_BILL: allOrders?.filter((o) => o.status === 'TO_BILL').length,
+    BILLED: allOrders?.filter((o) => o.status === 'BILLED').length,
+    DISPATCHED: allOrders?.filter((o) => o.status === 'DISPATCHED').length,
+    ALL: allOrders?.length,
+    PENDING_QUEUE: pendingBadgeCount,
+  };
 
   return (
     <div className="space-y-4">
-      <section className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 shadow-sm">
-        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
-          <div className="w-full sm:w-64 shrink-0">
-            <CustomSelect
-              id="order-status-filter"
-              ariaLabel="Order Status Filter"
-              label="Order Status Filter"
-              value={statusFilter}
-              onChange={(next) => {
-                setFeedback(null);
-                setStatusFilter(next);
-                setSearchParams({ status: next });
-              }}
-              options={FILTER_OPTIONS.map((opt) => ({
-                value: opt.key,
-                label:
-                  opt.key === 'PENDING_QUEUE' && pendingBadgeCount > 0
-                    ? `${opt.label} (${pendingBadgeCount})`
-                    : opt.label,
-              }))}
-            />
-          </div>
-
-          {statusFilter !== 'PENDING_QUEUE' && (
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Search by Order No. or Party Firm Name..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="w-full min-h-[44px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-navy"
-              />
-            </div>
-          )}
-
+      <PageHeader
+        icon={ClipboardCheck}
+        title="Orders & Pending"
+        subtitle="Bill saved orders, dispatch packed parcels, and clear pending shortfalls"
+        actions={
           <button
             type="button"
             onClick={() => navigate(`${basePath}/create-order`)}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl bg-amberB2B hover:bg-amberB2B-dark text-white text-xs sm:text-sm font-bold shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs sm:text-sm font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
           >
             <FilePlus2 className="w-4 h-4" />
-            Create Order
+            + Create Order
           </button>
+        }
+      />
+
+      <section className="bg-white border border-slate-200/80 rounded-2xl p-3.5 sm:p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {FILTER_OPTIONS.map((opt) => {
+            const active = statusFilter === opt.key;
+            const count = countsByStatus[opt.key];
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  setFeedback(null);
+                  setStatusFilter(opt.key);
+                  setSearchParams({ status: opt.key });
+                }}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#1E3A5F] text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70'
+                }`}
+              >
+                <span>{opt.label}</span>
+                {count !== undefined ? (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                      active ? 'bg-white/20 text-white' : 'bg-white text-slate-700'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                ) : (
+                  <span className="h-4 w-5 rounded-full bg-slate-200 animate-pulse" />
+                )}
+              </button>
+            );
+          })}
         </div>
+
+        {statusFilter !== 'PENDING_QUEUE' && (
+          <div className="relative w-full">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Search by Order No. or Party Firm Name..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full h-10 pl-9 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+            />
+          </div>
+        )}
       </section>
 
       {feedback && (
         <div
-          className={`rounded-lg px-4 py-3 text-sm border ${
+          className={`rounded-xl px-4 py-3 text-sm border ${
             feedback.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-red-50 border-red-200 text-red-700'
@@ -178,8 +212,20 @@ export function FulfillmentQueuePage() {
           onOpenGallery={(gallery) => setGalleryState(gallery)}
         />
       ) : ordersQuery.isLoading ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-          Loading orders...
+        <div className="space-y-2.5">
+          {[1, 2, 3, 4].map((i) => (
+            <div
+              key={i}
+              className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs space-y-2.5"
+            >
+              <div className="flex items-center gap-2">
+                <div className="h-4 w-32 rounded bg-slate-200 animate-pulse" />
+                <div className="h-4 w-16 rounded-full bg-slate-100 animate-pulse" />
+              </div>
+              <div className="h-3.5 w-48 rounded bg-slate-100 animate-pulse" />
+              <div className="h-3 w-40 rounded bg-slate-100 animate-pulse" />
+            </div>
+          ))}
         </div>
       ) : !ordersQuery.data?.orders.length ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">

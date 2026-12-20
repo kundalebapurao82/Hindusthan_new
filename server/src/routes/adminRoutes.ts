@@ -7,11 +7,12 @@ import {
   requireProfileCompleted,
   requirePermission,
   requireRole,
+  requireTenant,
 } from '../middleware/auth';
 import {
   assertCanManageRole,
   changeUserRole,
-  guardSuperAdminRemoval,
+  guardTenantAdminRemoval,
   logUserAdminAction,
   manageableRoles,
 } from '../services/userAdminService';
@@ -65,7 +66,12 @@ export const adminRouter = Router();
 
 // Staff only. Every route below carries its own permission gate, so Super Admin can grant
 // individual admin capabilities to Workers without code changes.
-adminRouter.use(requireAuth, requireProfileCompleted, requireRole(Role.ADMIN, Role.WORKER));
+adminRouter.use(
+  requireAuth,
+  requireTenant,
+  requireProfileCompleted,
+  requireRole(Role.ADMIN, Role.WORKER)
+);
 
 const companyImageUpload = createUploadMiddleware('companies');
 const productImageUpload = createUploadMiddleware('products');
@@ -104,7 +110,7 @@ adminRouter.post(
         ...req.body,
         ...(req.file ? { image_url: toPublicUploadUrl('companies', req.file.filename) } : {}),
       };
-      const company = await createCompanyRecord(body);
+      const company = await createCompanyRecord(req.tenantId!, body);
       res.status(201).json({ company });
     } catch (err) {
       next(err);
@@ -123,7 +129,7 @@ adminRouter.patch(
         ...req.body,
         ...(req.file ? { image_url: toPublicUploadUrl('companies', req.file.filename) } : {}),
       };
-      const company = await updateCompanyRecord(String(req.params.id), body);
+      const company = await updateCompanyRecord(req.tenantId!, String(req.params.id), body);
       res.json({ company });
     } catch (err) {
       next(err);
@@ -133,7 +139,7 @@ adminRouter.patch(
 
 adminRouter.delete('/companies/:id', requirePermission('products.manage'), async (req, res, next) => {
   try {
-    await deleteCompanyRecord(String(req.params.id));
+    await deleteCompanyRecord(req.tenantId!, String(req.params.id));
     res.json({ message: 'Company deleted' });
   } catch (err) {
     next(err);
@@ -142,9 +148,9 @@ adminRouter.delete('/companies/:id', requirePermission('products.manage'), async
 
 // --- Categories ---
 
-adminRouter.get('/categories-with-products', requirePermission('products.manage'), async (_req, res, next) => {
+adminRouter.get('/categories-with-products', requirePermission('products.manage'), async (req, res, next) => {
   try {
-    const categories = await listCategoriesWithProducts();
+    const categories = await listCategoriesWithProducts(req.tenantId!);
     res.json({ categories });
   } catch (err) {
     next(err);
@@ -153,7 +159,7 @@ adminRouter.get('/categories-with-products', requirePermission('products.manage'
 
 adminRouter.post('/categories', requirePermission('products.manage'), async (req, res, next) => {
   try {
-    const category = await createCategoryRecord(req.body);
+    const category = await createCategoryRecord(req.tenantId!, req.body);
     res.status(201).json({ category });
   } catch (err) {
     next(err);
@@ -163,6 +169,7 @@ adminRouter.post('/categories', requirePermission('products.manage'), async (req
 adminRouter.patch('/categories/:id', requirePermission('products.manage'), async (req, res, next) => {
   try {
     const category = await updateCategoryRecord(
+      req.tenantId!,
       String(req.params.id),
       req.body,
       req.authUser!.id
@@ -197,7 +204,7 @@ adminRouter.post(
 
 adminRouter.post('/products', requirePermission('products.manage'), async (req, res, next) => {
   try {
-    const product = await createProductRecord(req.body, req.authUser!.id);
+    const product = await createProductRecord(req.tenantId!, req.body, req.authUser!.id);
     res.status(201).json({ product });
   } catch (err) {
     next(err);
@@ -206,7 +213,12 @@ adminRouter.post('/products', requirePermission('products.manage'), async (req, 
 
 adminRouter.patch('/products/:id', requirePermission('products.manage'), async (req, res, next) => {
   try {
-    const product = await updateProductRecord(String(req.params.id), req.body, req.authUser!.id);
+    const product = await updateProductRecord(
+      req.tenantId!,
+      String(req.params.id),
+      req.body,
+      req.authUser!.id
+    );
     res.json({ product });
   } catch (err) {
     next(err);
@@ -215,7 +227,7 @@ adminRouter.patch('/products/:id', requirePermission('products.manage'), async (
 
 adminRouter.delete('/products/:id', requirePermission('products.manage'), async (req, res, next) => {
   try {
-    await deleteProductRecord(String(req.params.id));
+    await deleteProductRecord(req.tenantId!, String(req.params.id));
     res.json({ message: 'Product deleted' });
   } catch (err) {
     next(err);
@@ -226,7 +238,7 @@ adminRouter.delete('/products/:id', requirePermission('products.manage'), async 
 
 adminRouter.get('/stock/products', requirePermission('inventory.manage'), async (req, res, next) => {
   try {
-    const products = await listStockProducts({
+    const products = await listStockProducts(req.tenantId!, {
       companyId: typeof req.query.companyId === 'string' ? req.query.companyId : undefined,
       categoryId: typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined,
       productId: typeof req.query.productId === 'string' ? req.query.productId : undefined,
@@ -246,7 +258,7 @@ adminRouter.get('/stock/products', requirePermission('inventory.manage'), async 
 
 adminRouter.get('/stock/products/:id', requirePermission('inventory.manage'), async (req, res, next) => {
   try {
-    const product = await getStockProductDetail(String(req.params.id));
+    const product = await getStockProductDetail(req.tenantId!, String(req.params.id));
     res.json({ product });
   } catch (err) {
     next(err);
@@ -256,6 +268,7 @@ adminRouter.get('/stock/products/:id', requirePermission('inventory.manage'), as
 adminRouter.patch('/stock/products/:id', requirePermission('inventory.manage'), async (req, res, next) => {
   try {
     const result = await updateProductStock(
+      req.tenantId!,
       String(req.params.id),
       req.body,
       req.authUser!.id
@@ -268,9 +281,9 @@ adminRouter.patch('/stock/products/:id', requirePermission('inventory.manage'), 
 
 // --- Shop & Invoice Settings, Logo & UPI QR ---
 
-adminRouter.get('/settings', requirePermission('settings.business', 'settings.gst'), async (_req, res, next) => {
+adminRouter.get('/settings', requirePermission('settings.business', 'settings.gst'), async (req, res, next) => {
   try {
-    const settings = await prisma.shopSettings.findUnique({ where: { id: 1 } });
+    const settings = await prisma.shopSettings.findUnique({ where: { tenant_id: req.tenantId! } });
     if (!settings) {
       throw new HttpError(404, 'Shop settings not initialized');
     }
@@ -284,7 +297,7 @@ adminRouter.put('/settings', requirePermission('settings.business'), async (req,
   try {
     const parsed = shopSettingsSchema.parse(req.body);
     const settings = await prisma.shopSettings.upsert({
-      where: { id: 1 },
+      where: { tenant_id: req.tenantId! },
       update: {
         firm_name: parsed.firm_name,
         address: parsed.address,
@@ -297,7 +310,7 @@ adminRouter.put('/settings', requirePermission('settings.business'), async (req,
         terms_of_payment: parsed.terms_of_payment,
       },
       create: {
-        id: 1,
+        tenant_id: req.tenantId!,
         firm_name: parsed.firm_name,
         address: parsed.address,
         state: parsed.state,
@@ -327,7 +340,7 @@ adminRouter.post(
       }
       const logoUrl = toPublicUploadUrl('logos', req.file.filename);
       const settings = await prisma.shopSettings.update({
-        where: { id: 1 },
+        where: { tenant_id: req.tenantId! },
         data: { logo_url: logoUrl },
       });
       res.json({ settings, logo_url: logoUrl });
@@ -349,7 +362,7 @@ adminRouter.post(
     }
     const qrUrl = toPublicUploadUrl('qr', req.file.filename);
     const settings = await prisma.shopSettings.update({
-      where: { id: 1 },
+      where: { tenant_id: req.tenantId! },
       data: { payment_qr_url: qrUrl },
     });
     res.json({ settings, payment_qr_url: qrUrl });
@@ -362,9 +375,10 @@ adminRouter.post(
 
 adminRouter.get('/users', requirePermission('workers.manage', 'admins.manage'), async (req, res, next) => {
   try {
-    const roles = await manageableRoles(req.authUser!.role);
+    const tenantId = req.tenantId!;
+    const roles = await manageableRoles(req.authUser!.role, tenantId);
     const users = await prisma.user.findMany({
-      where: { role: { in: roles }, NOT: { id: req.authUser!.id } },
+      where: { tenant_id: tenantId, role: { in: roles }, NOT: { id: req.authUser!.id } },
       select: {
         id: true,
         username: true,
@@ -385,8 +399,12 @@ adminRouter.get('/users', requirePermission('workers.manage', 'admins.manage'), 
 
 adminRouter.post('/users', requirePermission('workers.manage', 'admins.manage'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const parsed = createUserAccountSchema.parse(req.body);
-    await assertCanManageRole(req.authUser!, parsed.role as Role);
+    await assertCanManageRole(
+      { id: req.authUser!.id, role: req.authUser!.role, tenantId },
+      parsed.role as Role
+    );
     const existing = await prisma.user.findUnique({
       where: { username: parsed.username },
       select: { id: true },
@@ -398,6 +416,7 @@ adminRouter.post('/users', requirePermission('workers.manage', 'admins.manage'),
     const passwordHash = await bcrypt.hash(parsed.password, 12);
     const created = await prisma.user.create({
       data: {
+        tenant_id: tenantId,
         username: parsed.username,
         password_hash: passwordHash,
         role: parsed.role as Role,
@@ -416,7 +435,7 @@ adminRouter.post('/users', requirePermission('workers.manage', 'admins.manage'),
       },
     });
 
-    await logUserAdminAction(req.authUser!.id, 'CREATE_USER_ACCOUNT', created);
+    await logUserAdminAction(tenantId, req.authUser!.id, 'CREATE_USER_ACCOUNT', created);
     res.status(201).json({ user: created });
   } catch (err) {
     next(err);
@@ -425,17 +444,22 @@ adminRouter.post('/users', requirePermission('workers.manage', 'admins.manage'),
 
 adminRouter.patch('/users/:id/status', requirePermission('workers.manage', 'admins.manage'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const parsed = toggleUserStatusSchema.parse(req.body);
     const targetId = String(req.params.id);
-    const target = await prisma.user.findUnique({
-      where: { id: targetId },
+    const target = await prisma.user.findFirst({
+      where: { id: targetId, tenant_id: tenantId },
       select: { id: true, role: true },
     });
     if (!target) {
       throw new HttpError(404, 'User account not found');
     }
-    await assertCanManageRole(req.authUser!, target.role, target.id);
-    if (!parsed.is_active) await guardSuperAdminRemoval(target.id, target.role);
+    await assertCanManageRole(
+      { id: req.authUser!.id, role: req.authUser!.role, tenantId },
+      target.role,
+      target.id
+    );
+    if (!parsed.is_active) await guardTenantAdminRemoval(tenantId, target.id, target.role);
 
     const updated = await prisma.user.update({
       where: { id: targetId },
@@ -457,6 +481,7 @@ adminRouter.patch('/users/:id/status', requirePermission('workers.manage', 'admi
     });
 
     await logUserAdminAction(
+      tenantId,
       req.authUser!.id,
       parsed.is_active ? 'ACTIVATE_USER_ACCOUNT' : 'DEACTIVATE_USER_ACCOUNT',
       updated
@@ -470,16 +495,21 @@ adminRouter.patch('/users/:id/status', requirePermission('workers.manage', 'admi
 
 adminRouter.patch('/users/:id/reset-password', requirePermission('workers.manage', 'admins.manage'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const parsed = adminResetPasswordSchema.parse(req.body);
     const targetId = String(req.params.id);
-    const target = await prisma.user.findUnique({
-      where: { id: targetId },
-      select: { id: true, role: true },
+    const target = await prisma.user.findFirst({
+      where: { id: targetId, tenant_id: tenantId },
+      select: { id: true, username: true, role: true },
     });
     if (!target) {
       throw new HttpError(404, 'User account not found');
     }
-    await assertCanManageRole(req.authUser!, target.role, target.id);
+    await assertCanManageRole(
+      { id: req.authUser!.id, role: req.authUser!.role, tenantId },
+      target.role,
+      target.id
+    );
 
     const passwordHash = await bcrypt.hash(parsed.newPassword, 12);
     await prisma.user.update({
@@ -490,12 +520,8 @@ adminRouter.patch('/users/:id/reset-password', requirePermission('workers.manage
       },
     });
 
-    const resetTarget = await prisma.user.findUnique({
-      where: { id: targetId },
-      select: { id: true, username: true, role: true },
-    });
     invalidateAuthUserCache(targetId);
-    if (resetTarget) await logUserAdminAction(req.authUser!.id, 'RESET_USER_PASSWORD', resetTarget);
+    await logUserAdminAction(tenantId, req.authUser!.id, 'RESET_USER_PASSWORD', target);
     res.json({ message: 'Password reset and previous sessions revoked' });
   } catch (err) {
     next(err);
@@ -504,28 +530,33 @@ adminRouter.patch('/users/:id/reset-password', requirePermission('workers.manage
 
 adminRouter.delete('/users/:id', requirePermission('workers.manage', 'admins.manage'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const targetId = String(req.params.id);
     const actorId = req.authUser!.id;
 
     const result = await prisma.$transaction(async (tx) => {
-      const target = await tx.user.findUnique({
-        where: { id: targetId },
+      const target = await tx.user.findFirst({
+        where: { id: targetId, tenant_id: tenantId },
         select: { id: true, username: true, role: true },
       });
       if (!target) {
         throw new HttpError(404, 'User account not found');
       }
-      await assertCanManageRole(req.authUser!, target.role, target.id);
-      if (target.role === Role.SUPER_ADMIN) {
+      await assertCanManageRole(
+        { id: req.authUser!.id, role: req.authUser!.role, tenantId },
+        target.role,
+        target.id
+      );
+      if (target.role === Role.ADMIN) {
         const others = await tx.user.count({
-          where: { role: Role.SUPER_ADMIN, is_active: true, NOT: { id: target.id } },
+          where: { tenant_id: tenantId, role: Role.ADMIN, is_active: true, NOT: { id: target.id } },
         });
-        if (others === 0) throw new HttpError(409, 'At least one active Super Admin account must remain');
+        if (others === 0) throw new HttpError(409, 'At least one active Shop Admin account must remain');
       }
 
       const [processedOrdersCount, activityLogsCount] = await Promise.all([
-        tx.order.count({ where: { processed_by: targetId } }),
-        tx.activityLog.count({ where: { actor_id: targetId } }),
+        tx.order.count({ where: { tenant_id: tenantId, processed_by: targetId } }),
+        tx.activityLog.count({ where: { tenant_id: tenantId, actor_id: targetId } }),
       ]);
 
       if (processedOrdersCount > 0 || activityLogsCount > 0) {
@@ -540,6 +571,7 @@ adminRouter.delete('/users/:id', requirePermission('workers.manage', 'admins.man
 
       const logEntry = await tx.activityLog.create({
         data: {
+          tenant_id: tenantId,
           actor_id: actorId,
           action_type: 'DELETE_USER_ACCOUNT',
           entity_type: 'USER',
@@ -554,7 +586,7 @@ adminRouter.delete('/users/:id', requirePermission('workers.manage', 'admins.man
       return { target, logEntry };
     });
 
-    emitAuditCreated({
+    emitAuditCreated(tenantId, {
       id: result.logEntry.id,
       actor_id: actorId,
       action_type: 'DELETE_USER_ACCOUNT',
@@ -579,7 +611,11 @@ adminRouter.patch(
   async (req, res, next) => {
     try {
       const parsed = changeUserRoleSchema.parse(req.body);
-      const user = await changeUserRole(req.authUser!, String(req.params.id), parsed.role as Role);
+      const user = await changeUserRole(
+        { id: req.authUser!.id, role: req.authUser!.role, tenantId: req.tenantId! },
+        String(req.params.id),
+        parsed.role as Role
+      );
       res.json({ user });
     } catch (err) {
       next(err);
@@ -588,14 +624,15 @@ adminRouter.patch(
 );
 
 
-// --- GST slab & credit note numbering (Super Admin by default) ---
+// --- GST slab & credit note numbering ---
 
 adminRouter.put('/settings/gst', requirePermission('settings.gst'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const parsed = gstSettingsSchema.parse(req.body);
-    const before = await prisma.shopSettings.findUnique({ where: { id: 1 } });
+    const before = await prisma.shopSettings.findUnique({ where: { tenant_id: tenantId } });
     const settings = await prisma.shopSettings.update({
-      where: { id: 1 },
+      where: { tenant_id: tenantId },
       data: {
         gst_slab_threshold: new Prisma.Decimal(parsed.gst_slab_threshold.toFixed(2)),
         gst_rate_low: new Prisma.Decimal(parsed.gst_rate_low.toFixed(2)),
@@ -606,10 +643,11 @@ adminRouter.put('/settings/gst', requirePermission('settings.gst'), async (req, 
     });
     const logEntry = await prisma.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: req.authUser!.id,
         action_type: 'UPDATE_GST_SETTINGS',
         entity_type: 'SETTINGS',
-        entity_id: '1',
+        entity_id: settings.id,
         details_json: {
           before: before
             ? {
@@ -624,12 +662,12 @@ adminRouter.put('/settings/gst', requirePermission('settings.gst'), async (req, 
         },
       },
     });
-    emitAuditCreated({
+    emitAuditCreated(tenantId, {
       id: logEntry.id,
       actor_id: req.authUser!.id,
       action_type: 'UPDATE_GST_SETTINGS',
       entity_type: 'SETTINGS',
-      entity_id: '1',
+      entity_id: settings.id,
       details_json: logEntry.details_json,
       timestamp: logEntry.timestamp.toISOString(),
     });
@@ -658,6 +696,7 @@ adminRouter.get('/audit-logs', requirePermission('audit.view'), async (req, res,
 
     const logs = await prisma.activityLog.findMany({
       where: {
+        tenant_id: req.tenantId!,
         ...(actionType ? { action_type: actionType } : {}),
         ...(actorId ? { actor_id: actorId } : {}),
       },
@@ -702,7 +741,7 @@ adminRouter.get('/parties', requirePermission('parties.manage'), async (req, res
   try {
     const includeInactive = req.query.includeInactive === 'true';
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const parties = await listParties({ includeInactive, search });
+    const parties = await listParties(req.tenantId!, { includeInactive, search });
     res.json({ parties });
   } catch (err) {
     next(err);
@@ -711,7 +750,7 @@ adminRouter.get('/parties', requirePermission('parties.manage'), async (req, res
 
 adminRouter.post('/parties', requirePermission('parties.manage'), async (req, res, next) => {
   try {
-    const party = await createPartyRecord(req.body, req.authUser!.id);
+    const party = await createPartyRecord(req.tenantId!, req.body, req.authUser!.id);
     res.status(201).json({ party });
   } catch (err) {
     next(err);
@@ -720,7 +759,12 @@ adminRouter.post('/parties', requirePermission('parties.manage'), async (req, re
 
 adminRouter.patch('/parties/:id', requirePermission('parties.manage'), async (req, res, next) => {
   try {
-    const party = await updatePartyRecord(String(req.params.id), req.body, req.authUser!.id);
+    const party = await updatePartyRecord(
+      req.tenantId!,
+      String(req.params.id),
+      req.body,
+      req.authUser!.id
+    );
     res.json({ party });
   } catch (err) {
     next(err);
@@ -729,7 +773,7 @@ adminRouter.patch('/parties/:id', requirePermission('parties.manage'), async (re
 
 adminRouter.delete('/parties/:id', requirePermission('parties.manage'), async (req, res, next) => {
   try {
-    const result = await deletePartyRecord(String(req.params.id), req.authUser!.id);
+    const result = await deletePartyRecord(req.tenantId!, String(req.params.id), req.authUser!.id);
     res.json({
       message: `Party "${result.firm_name}" deleted permanently.`,
       deleted_id: result.deleted_id,
@@ -741,27 +785,27 @@ adminRouter.delete('/parties/:id', requirePermission('parties.manage'), async (r
 
 // --- Database Backups (Local Snapshot & Supabase Sync) ---
 
-adminRouter.get('/backup/status', requirePermission('backups.manage'), async (_req, res, next) => {
+adminRouter.get('/backup/status', requirePermission('backups.manage'), async (req, res, next) => {
   try {
-    const status = await getBackupStatus();
+    const status = await getBackupStatus(req.tenantId!);
     res.json(status);
   } catch (err) {
     next(err);
   }
 });
 
-adminRouter.post('/backup/supabase', requirePermission('backups.manage'), async (_req, res, next) => {
+adminRouter.post('/backup/supabase', requirePermission('backups.manage'), async (req, res, next) => {
   try {
-    const result = await runSupabaseBackup('MANUAL');
+    const result = await runSupabaseBackup('MANUAL', req.tenantId!);
     res.status(result.ok ? 200 : result.offline ? 503 : 400).json(result);
   } catch (err) {
     next(err);
   }
 });
 
-adminRouter.get('/backup/download', requirePermission('backups.manage'), async (_req, res, next) => {
+adminRouter.get('/backup/download', requirePermission('backups.manage'), async (req, res, next) => {
   try {
-    const { filename, jsonBuffer } = await generateLocalSnapshotExport();
+    const { filename, jsonBuffer } = await generateLocalSnapshotExport(req.tenantId!);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(jsonBuffer);

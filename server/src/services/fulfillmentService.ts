@@ -44,7 +44,7 @@ function generateOrderNumber(): string {
   return `ORD-${y}${m}${d}-${rand}`;
 }
 
-export async function createWholesalerOrder(actorId: string, rawBody: unknown) {
+export async function createWholesalerOrder(tenantId: string, actorId: string, rawBody: unknown) {
   const parsed = createOrderSchema.parse(rawBody);
 
   const mergedPacks = new Map<string, number>();
@@ -57,11 +57,11 @@ export async function createWholesalerOrder(actorId: string, rawBody: unknown) {
   const variantIds = Array.from(mergedPacks.keys());
 
   const [party, variants] = await Promise.all([
-    prisma.party.findUnique({
-      where: { id: parsed.party_id },
+    prisma.party.findFirst({
+      where: { id: parsed.party_id, tenant_id: tenantId },
     }),
     prisma.productVariant.findMany({
-      where: { id: { in: variantIds }, is_active: true },
+      where: { id: { in: variantIds }, is_active: true, tenant_id: tenantId },
       include: {
         product: {
           select: {
@@ -96,6 +96,7 @@ export async function createWholesalerOrder(actorId: string, rawBody: unknown) {
 
     const createdOrder = await tx.order.create({
       data: {
+        tenant_id: tenantId,
         order_number: orderNumber,
         party_id: party.id,
         order_type: parsed.order_type,
@@ -113,6 +114,7 @@ export async function createWholesalerOrder(actorId: string, rawBody: unknown) {
               resolveBillingRate({ rate: v.product.rate, mrp, markdown_pct: v.product.markdown_pct }) ?? 0;
             const totalPcs = packs * pcsPerPack;
             return {
+              tenant_id: tenantId,
               variant_id: vid,
               ordered_packs: packs,
               billed_packs: packs,
@@ -133,6 +135,7 @@ export async function createWholesalerOrder(actorId: string, rawBody: unknown) {
 
     const logEntry = await tx.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: actorId,
         action_type: 'CREATE_ORDER',
         entity_type: 'ORDER',
@@ -149,14 +152,14 @@ export async function createWholesalerOrder(actorId: string, rawBody: unknown) {
     return { order: createdOrder, logEntry };
   });
 
-  emitOrderUpdated({
+  emitOrderUpdated(tenantId, {
     order_id: res.order.id,
     order_number: res.order.order_number,
     party_id: party.id,
     status: res.order.status,
     order_type: res.order.order_type,
   });
-  emitAuditCreated({
+  emitAuditCreated(tenantId, {
     id: res.logEntry.id,
     actor_id: actorId,
     action_type: 'CREATE_ORDER',
@@ -166,6 +169,7 @@ export async function createWholesalerOrder(actorId: string, rawBody: unknown) {
     timestamp: res.logEntry.timestamp.toISOString(),
   });
   void notifyOrderCreated({
+    tenantId,
     orderId: res.order.id,
     orderNumber: res.order.order_number,
     partyId: party.id,
@@ -188,7 +192,7 @@ export async function createWholesalerOrder(actorId: string, rawBody: unknown) {
   };
 }
 
-export async function listFulfillmentOrders(statusFilter?: string, search?: string) {
+export async function listFulfillmentOrders(tenantId: string, statusFilter?: string, search?: string) {
   const validStatus =
     statusFilter && statusFilter in OrderStatus
       ? (statusFilter as OrderStatus)
@@ -197,6 +201,7 @@ export async function listFulfillmentOrders(statusFilter?: string, search?: stri
 
   const orders = await prisma.order.findMany({
     where: {
+      tenant_id: tenantId,
       ...(validStatus ? { status: validStatus } : {}),
       ...(q
         ? {
@@ -280,13 +285,14 @@ export async function listFulfillmentOrders(statusFilter?: string, search?: stri
 }
 
 export async function getOrderDetailById(
+  tenantId: string,
   orderId: string,
   requester: { id: string },
   options: { includeWorkspace?: boolean } = {}
 ) {
   const [order, shopSettingsRow] = await Promise.all([
-    prisma.order.findUnique({
-      where: { id: orderId },
+    prisma.order.findFirst({
+      where: { id: orderId, tenant_id: tenantId },
       select: {
         id: true,
         order_number: true,
@@ -397,7 +403,7 @@ export async function getOrderDetailById(
     }),
     typeof prisma.shopSettings?.findUnique === 'function'
       ? prisma.shopSettings.findUnique({
-          where: { id: 1 },
+          where: { tenant_id: tenantId },
           select: {
             state: true,
             terms_of_payment: true,
@@ -413,7 +419,7 @@ export async function getOrderDetailById(
     throw new HttpError(404, 'Order not found');
   }
 
-  void markNotificationsSeenByContext(requester.id, {
+  void markNotificationsSeenByContext(tenantId, requester.id, {
     orderId: order.id,
   }).catch((err) => {
     console.error('Failed to mark order notifications seen:', err);
@@ -442,7 +448,7 @@ export async function getOrderDetailById(
     const extraVariants =
       extraIds.length > 0
         ? await prisma.productVariant.findMany({
-            where: { id: { in: extraIds } },
+            where: { id: { in: extraIds }, tenant_id: tenantId },
             include: { product: { include: { company: true } } },
           })
         : [];
@@ -647,6 +653,7 @@ export async function getOrderDetailById(
 }
 
 export async function billOrderAtomically(
+  tenantId: string,
   orderId: string,
   actorId: string,
   rawBody?: unknown,
@@ -673,7 +680,7 @@ export async function billOrderAtomically(
           bill_draft_json?: unknown;
         }>
       >(
-        Prisma.sql`SELECT id, status, party_id, order_number, no_of_parcels, transport_name, bill_draft_json FROM "orders" WHERE id = ${orderId} FOR UPDATE`
+        Prisma.sql`SELECT id, status, party_id, order_number, no_of_parcels, transport_name, bill_draft_json FROM "orders" WHERE id = ${orderId} AND tenant_id = ${tenantId} FOR UPDATE`
       );
       const lockedOrder = lockedOrders[0];
       if (!lockedOrder) {
@@ -686,11 +693,14 @@ export async function billOrderAtomically(
         );
       }
       const [existingInvoice, orderItemVariantRows] = await Promise.all([
-        tx.salesInvoice.findUnique({
-          where: { order_id: orderId },
+        tx.salesInvoice.findFirst({
+          where: { order_id: orderId, tenant_id: tenantId },
           select: { id: true },
         }),
-        tx.orderItem.findMany({ where: { order_id: orderId }, select: { variant_id: true } }),
+        tx.orderItem.findMany({
+          where: { order_id: orderId, tenant_id: tenantId },
+          select: { variant_id: true },
+        }),
       ]);
       if (existingInvoice) {
         throw new HttpError(409, `Order ${lockedOrder.order_number} already has a tax invoice`);
@@ -704,7 +714,7 @@ export async function billOrderAtomically(
       const lockIds = [...new Set([...requestedVariantIds, ...orderVariantIds])].sort();
       if (lockIds.length > 0) {
         await tx.$queryRaw(
-          Prisma.sql`SELECT id FROM "product_variants" WHERE id IN (${Prisma.join(lockIds)}) ORDER BY id FOR UPDATE`
+          Prisma.sql`SELECT id FROM "product_variants" WHERE tenant_id = ${tenantId} AND id IN (${Prisma.join(lockIds)}) ORDER BY id FOR UPDATE`
         );
       }
 
@@ -712,7 +722,7 @@ export async function billOrderAtomically(
       const [settingsRows, partialCtx] = await Promise.all([
         tx.$queryRaw<
           Array<{
-            id: number;
+            id: string;
             firm_name: string;
             logo_url: string | null;
             address: string;
@@ -728,8 +738,8 @@ export async function billOrderAtomically(
             gst_rate_low?: unknown;
             gst_rate_high?: unknown;
           }>
-        >(Prisma.sql`SELECT * FROM "shop_settings" WHERE id = 1 FOR UPDATE`),
-        loadBillContext(tx, orderId, requestedVariantIds, {
+        >(Prisma.sql`SELECT * FROM "shop_settings" WHERE tenant_id = ${tenantId} FOR UPDATE`),
+        loadBillContext(tenantId, tx, orderId, requestedVariantIds, {
           order: {
             id: lockedOrder.id,
             order_number: lockedOrder.order_number,
@@ -757,7 +767,7 @@ export async function billOrderAtomically(
 
       // 4. Backend recalculates independently; the client preview is never trusted
       const evaluation = evaluateBillDraft(ctx, draft);
-      await assertCanEditCustomer(actorRole, evaluation);
+      await assertCanEditCustomer(tenantId, actorRole, evaluation);
       if (!evaluation.is_valid) {
         const stockError = evaluation.errors.find((e) => e.startsWith('Insufficient stock'));
         throw new HttpError(stockError ? 409 : 400, stockError ?? evaluation.errors[0] ?? 'Bill is not valid', {
@@ -780,6 +790,7 @@ export async function billOrderAtomically(
 
       const stockDeductions: Array<{ variant_id: string; packs: number }> = [];
       const pendingRows: Array<{
+        tenant_id: string;
         order_id: string;
         party_id: string;
         variant_id: string;
@@ -795,6 +806,7 @@ export async function billOrderAtomically(
         const shortfall = Math.max(0, line.line_ordered_packs - line.packs);
         if (shortfall > 0) {
           pendingRows.push({
+            tenant_id: tenantId,
             order_id: orderId,
             party_id: lockedOrder.party_id,
             variant_id: line.variant_id,
@@ -811,6 +823,7 @@ export async function billOrderAtomically(
         const c = calcLineByKey.get(line.variant_id);
         return {
           id: crypto.randomUUID(),
+          tenant_id: tenantId,
           order_id: orderId,
           variant_id: line.variant_id,
           ordered_packs: line.line_ordered_packs,
@@ -970,8 +983,8 @@ export async function billOrderAtomically(
       const stockVariantIds = stockDeductions.map((d) => d.variant_id);
       const stockQuantities = stockDeductions.map((d) => d.packs);
       const [, , , updatedOrder, , createdInvoice] = await Promise.all([
-        tx.pendingOrderItem.deleteMany({ where: { order_id: orderId } }),
-        tx.orderItem.deleteMany({ where: { order_id: orderId } }),
+        tx.pendingOrderItem.deleteMany({ where: { order_id: orderId, tenant_id: tenantId } }),
+        tx.orderItem.deleteMany({ where: { order_id: orderId, tenant_id: tenantId } }),
         stockDeductions.length > 0
           ? tx.$executeRaw(
               Prisma.sql`UPDATE "product_variants" AS pv
@@ -980,7 +993,7 @@ export async function billOrderAtomically(
                          FROM (
                            SELECT * FROM UNNEST(${stockVariantIds}::text[], ${stockQuantities}::int4[]) AS t(id, qty)
                          ) AS v
-                         WHERE pv."id" = v.id`
+                         WHERE pv."id" = v.id AND pv."tenant_id" = ${tenantId}`
             )
           : Promise.resolve(0),
         tx.order.update({
@@ -995,11 +1008,12 @@ export async function billOrderAtomically(
           },
         }),
         tx.shopSettings.update({
-          where: { id: 1 },
+          where: { tenant_id: tenantId },
           data: { invoice_seq: { increment: 1 } },
         }),
         tx.salesInvoice.create({
           data: {
+            tenant_id: tenantId,
             invoice_no: invoiceNo,
             order_id: orderId,
             snapshot_json: snapshotJson as unknown as Prisma.InputJsonValue,
@@ -1063,6 +1077,7 @@ export async function billOrderAtomically(
           data: evaluation.lines.map((line, idx) => {
             const b = billedLines[idx];
             return {
+              tenant_id: tenantId,
               invoice_id: createdInvoice.id,
               order_item_id: b.order_item_id,
               product_id: line.product_id,
@@ -1093,6 +1108,7 @@ export async function billOrderAtomically(
         payment && amountReceived > 0
           ? tx.payment.create({
               data: {
+                tenant_id: tenantId,
                 invoice_id: createdInvoice.id,
                 party_id: lockedOrder.party_id,
                 amount: dec(amountReceived),
@@ -1104,6 +1120,7 @@ export async function billOrderAtomically(
           : Promise.resolve(null),
         tx.activityLog.create({
           data: {
+            tenant_id: tenantId,
             actor_id: actorId,
             action_type: 'BILL_ORDER',
             entity_type: 'ORDER',
@@ -1145,19 +1162,19 @@ export async function billOrderAtomically(
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted }
   ).then((res) => {
-    emitOrderUpdated({
+    emitOrderUpdated(tenantId, {
       order_id: res.order.id,
       order_number: res.order.order_number,
       party_id: res.order.party_id,
       status: res.order.status,
     });
     if (res.deducted_packs > 0) {
-      emitInventoryUpdated();
+      emitInventoryUpdated(tenantId);
     }
     if (res.pending_items.length > 0) {
-      emitPendingUpdated();
+      emitPendingUpdated(tenantId);
     }
-    emitAuditCreated({
+    emitAuditCreated(tenantId, {
       id: res.logEntry.id,
       actor_id: actorId,
       action_type: 'BILL_ORDER',
@@ -1167,11 +1184,12 @@ export async function billOrderAtomically(
       timestamp: new Date().toISOString(),
     });
     void Promise.all([
-      markNotificationsSeenByContext(actorId, {
+      markNotificationsSeenByContext(tenantId, actorId, {
         orderId: res.order.id,
         types: ['ORDER_CREATED'],
       }),
       notifyOrderBilled({
+        tenantId,
         orderId: res.order.id,
         orderNumber: res.order.order_number,
         partyId: res.order.party_id,
@@ -1253,6 +1271,7 @@ function legacyDraftFrom(ctx: BillContext, opts: BillFinalizeInput): BillDraft {
 }
 
 export async function dispatchOrderAtomically(
+  tenantId: string,
   orderId: string,
   actorId: string,
   rawBody: unknown
@@ -1263,7 +1282,7 @@ export async function dispatchOrderAtomically(
     const lockedOrders = await tx.$queryRaw<
       Array<{ id: string; status: OrderStatus; party_id: string; order_number: string }>
     >(
-      Prisma.sql`SELECT id, status, party_id, order_number FROM "orders" WHERE id = ${orderId} FOR UPDATE`
+      Prisma.sql`SELECT id, status, party_id, order_number FROM "orders" WHERE id = ${orderId} AND tenant_id = ${tenantId} FOR UPDATE`
     );
 
     const lockedOrder = lockedOrders[0];
@@ -1291,6 +1310,7 @@ export async function dispatchOrderAtomically(
       }),
       tx.activityLog.create({
         data: {
+          tenant_id: tenantId,
           actor_id: actorId,
           action_type: 'DISPATCH_ORDER',
           entity_type: 'ORDER',
@@ -1319,13 +1339,13 @@ export async function dispatchOrderAtomically(
     };
   });
 
-  emitOrderUpdated({
+  emitOrderUpdated(tenantId, {
     order_id: res.order.id,
     order_number: res.order.order_number,
     party_id: res.order.party_id,
     status: res.order.status,
   });
-  emitAuditCreated({
+  emitAuditCreated(tenantId, {
     id: res.logEntry.id,
     actor_id: actorId,
     action_type: 'DISPATCH_ORDER',
@@ -1335,11 +1355,12 @@ export async function dispatchOrderAtomically(
     timestamp: new Date().toISOString(),
   });
   await Promise.all([
-    markNotificationsSeenByContext(actorId, {
+    markNotificationsSeenByContext(tenantId, actorId, {
       orderId: res.order.id,
       types: ['ORDER_BILLED'],
     }),
     notifyOrderDispatched({
+      tenantId,
       orderId: res.order.id,
       orderNumber: res.order.order_number,
       partyId: res.order.party_id,
@@ -1359,9 +1380,9 @@ export async function dispatchOrderAtomically(
   };
 }
 
-export async function listPendingQueue() {
+export async function listPendingQueue(tenantId: string) {
   const rows = await prisma.pendingOrderItem.findMany({
-    where: { unfulfilled_packs: { gt: 0 } },
+    where: { tenant_id: tenantId, unfulfilled_packs: { gt: 0 } },
     include: {
       order: { select: { id: true, order_number: true, status: true, created_at: true } },
       party: {
@@ -1407,10 +1428,10 @@ export async function listPendingQueue() {
   }));
 }
 
-export async function deletePendingQueueItem(pendingItemId: string, actorId: string) {
+export async function deletePendingQueueItem(tenantId: string, pendingItemId: string, actorId: string) {
   const res = await prisma.$transaction(async (tx) => {
-    const existing = await tx.pendingOrderItem.findUnique({
-      where: { id: pendingItemId },
+    const existing = await tx.pendingOrderItem.findFirst({
+      where: { id: pendingItemId, tenant_id: tenantId },
       include: {
         order: { select: { order_number: true } },
         variant: { include: { product: { select: { name: true } } } },
@@ -1425,6 +1446,7 @@ export async function deletePendingQueueItem(pendingItemId: string, actorId: str
 
     const logEntry = await tx.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: actorId,
         action_type: 'DELETE_PENDING_ITEM',
         entity_type: 'PENDING_ORDER_ITEM',
@@ -1442,8 +1464,8 @@ export async function deletePendingQueueItem(pendingItemId: string, actorId: str
     return { logEntry };
   });
 
-  emitPendingUpdated();
-  emitAuditCreated({
+  emitPendingUpdated(tenantId);
+  emitAuditCreated(tenantId, {
     id: res.logEntry.id,
     actor_id: actorId,
     action_type: 'DELETE_PENDING_ITEM',
@@ -1454,10 +1476,10 @@ export async function deletePendingQueueItem(pendingItemId: string, actorId: str
   });
 }
 
-export async function deletePendingOrder(orderId: string, actorId: string) {
+export async function deletePendingOrder(tenantId: string, orderId: string, actorId: string) {
   const res = await prisma.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({
-      where: { id: orderId },
+    const order = await tx.order.findFirst({
+      where: { id: orderId, tenant_id: tenantId },
       select: { id: true, order_number: true },
     });
 
@@ -1466,7 +1488,7 @@ export async function deletePendingOrder(orderId: string, actorId: string) {
     }
 
     const deleted = await tx.pendingOrderItem.deleteMany({
-      where: { order_id: orderId },
+      where: { order_id: orderId, tenant_id: tenantId },
     });
 
     if (deleted.count === 0) {
@@ -1475,6 +1497,7 @@ export async function deletePendingOrder(orderId: string, actorId: string) {
 
     const logEntry = await tx.activityLog.create({
       data: {
+        tenant_id: tenantId,
         actor_id: actorId,
         action_type: 'DELETE_PENDING_ITEM',
         entity_type: 'ORDER',
@@ -1489,8 +1512,8 @@ export async function deletePendingOrder(orderId: string, actorId: string) {
     return { deletedCount: deleted.count, logEntry };
   });
 
-  emitPendingUpdated();
-  emitAuditCreated({
+  emitPendingUpdated(tenantId);
+  emitAuditCreated(tenantId, {
     id: res.logEntry.id,
     actor_id: actorId,
     action_type: 'DELETE_PENDING_ITEM',

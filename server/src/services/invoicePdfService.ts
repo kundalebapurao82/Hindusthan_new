@@ -156,12 +156,12 @@ export function buildInvoiceDiscountRows(snapshot: InvoiceSnapshot): Array<{ lab
 
 /** Bank details and terms printed on every tax invoice (same as the shop's printed bill format). */
 export const INVOICE_PRINT_DETAILS = {
-  blessing: '|| EK TU HI NIRANKAR ||',
-  payment_terms: 'Payment Within 30Days',
-  bank_name: process.env.INVOICE_BANK_NAME ?? 'HDFC KOLHAPUR',
-  bank_account: process.env.INVOICE_BANK_ACCOUNT ?? '01642320005050',
-  bank_ifsc: process.env.INVOICE_BANK_IFSC ?? 'HDFC0000164',
-  jurisdiction: process.env.INVOICE_JURISDICTION ?? 'KOLHAPUR',
+  blessing: '',
+  payment_terms: 'Payment Within 30 Days',
+  bank_name: process.env.INVOICE_BANK_NAME ?? 'NEFT / RTGS / UPI',
+  bank_account: process.env.INVOICE_BANK_ACCOUNT ?? '',
+  bank_ifsc: process.env.INVOICE_BANK_IFSC ?? '',
+  jurisdiction: process.env.INVOICE_JURISDICTION ?? '',
 };
 
 /** One printed product row: a product (and rate) with its sizes and pieces per size. */
