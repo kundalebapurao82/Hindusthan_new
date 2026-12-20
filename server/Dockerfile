@@ -40,4 +40,4 @@ RUN mkdir -p /app/server/uploads
 WORKDIR /app/server
 EXPOSE 4000
 
-CMD ["sh", "-c", "npx prisma migrate deploy && node dist/index.js"]
+CMD ["sh", "-c", "attempt=1; until npx prisma migrate deploy; do if [ $attempt -ge 2 ]; then echo 'prisma migrate deploy did not succeed (e.g. pooler limit during rolling deploy); continuing startup'; break; fi; attempt=$((attempt+1)); sleep 3; done && exec node dist/index.js"]
