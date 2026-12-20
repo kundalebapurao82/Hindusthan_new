@@ -5,6 +5,7 @@ import { env } from './config/env';
 import { initSocketHub } from './lib/socketHub';
 import { getCorsOriginValidator } from './middleware/security';
 import { startScheduledBackups } from './services/backupService';
+import { ensureAccountingConfigColumn } from './services/accountingNormalizer';
 
 const app = createApp();
 const server = http.createServer(app);
@@ -20,6 +21,7 @@ initSocketHub(io);
 
 server.listen(env.PORT, () => {
   console.log(`Server listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
+  void ensureAccountingConfigColumn();
   startScheduledBackups();
 });
 

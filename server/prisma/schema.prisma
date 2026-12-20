@@ -142,9 +142,10 @@ model ShopSettings {
   gst_slab_threshold Decimal  @default(2500) @db.Decimal(10, 2)
   gst_rate_low       Decimal  @default(5) @db.Decimal(5, 2)
   gst_rate_high      Decimal  @default(18) @db.Decimal(5, 2)
-  credit_note_prefix String   @default("CN")
-  credit_note_seq    Int      @default(1)
-  updated_at         DateTime @updatedAt
+  credit_note_prefix     String   @default("CN")
+  credit_note_seq        Int      @default(1)
+  accounting_config_json Json?
+  updated_at             DateTime @updatedAt
 
   @@map("shop_settings")
 }

@@ -328,7 +328,6 @@ describe('Enhancements (real database)', { skip: !INTEGRATION_DB && 'INTEGRATION
     assert.equal((await srv.call('POST', '/api/admin/products', w, productBody('X', {}))).status, 403);
     // Workers keep the sales reports they had before; graphs are Admin-only by default
     assert.equal((await srv.call('GET', '/api/reports/sales?preset=today', w)).status, 200);
-    assert.equal((await srv.call('GET', '/api/reports/sales-register', w)).status, 200);
     assert.equal((await srv.call('GET', '/api/reports/charts?preset=today', w)).status, 403);
     assert.equal((await srv.call('GET', '/api/credit-notes', w)).status, 403);
     assert.equal((await srv.call('POST', '/api/admin/parties', w, {})).status, 403);
@@ -508,10 +507,6 @@ describe('Enhancements (real database)', { skip: !INTEGRATION_DB && 'INTEGRATION
     assert.equal(charts.status, 200);
     assert.equal(charts.data.monthly.length, 12);
     assert.ok(charts.data.daily.length >= 1);
-
-    // The existing Reports tabs still work next to the new ones
-    const reg = await srv.call('GET', '/api/reports/sales-register', a);
-    assert.equal(reg.status, 200, JSON.stringify(reg.data));
   });
 
   it('keeps the original bill flow working with the legacy { discountPct } payload', async () => {

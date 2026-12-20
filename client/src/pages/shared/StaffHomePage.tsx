@@ -106,11 +106,11 @@ export function StaffHomePage() {
           {canSeeReports && (
           <button
             type="button"
-            onClick={() => navigate(`${basePath}/reports`)}
+            onClick={() => navigate(`${basePath}/reports/sales`)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 min-h-[42px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-navy text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
           >
             <BarChart3 className="w-4 h-4 shrink-0 text-amberB2B" />
-            Reports
+            Sales Overview
           </button>
           )}
         </div>

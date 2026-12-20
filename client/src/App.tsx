@@ -14,12 +14,12 @@ import { AdminLayout } from './pages/admin/AdminLayout';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage';
 import { AdminStockUpdatePage } from './pages/admin/AdminStockUpdatePage';
 import { CreateOrderPage } from './pages/shared/CreateOrderPage';
-import { ReportsPage } from './pages/shared/ReportsPage';
 import { SalesTransactionsPage } from './pages/shared/SalesTransactionsPage';
 import { StaffHomePage } from './pages/shared/StaffHomePage';
 import { CreditNotesPage } from './pages/shared/CreditNotesPage';
 import { SalesReportsPage } from './pages/reports/SalesReportsPage';
 import { GraphReportsPage } from './pages/reports/GraphReportsPage';
+import { AccountingReportsPage } from './pages/shared/AccountingReportsPage';
 import { FulfillmentQueuePage } from './pages/worker/FulfillmentQueuePage';
 import { WorkerInventoryPage } from './pages/worker/WorkerInventoryPage';
 import { WorkerLayout } from './pages/worker/WorkerLayout';
@@ -93,9 +93,9 @@ function AppRoutes() {
         <Route path="orders" element={guard(['orders.process', 'billing.create'], <FulfillmentQueuePage />)} />
         <Route path="sales" element={guard(['invoices.view'], <SalesTransactionsPage />)} />
         <Route path="credit-notes" element={guard(['credit_notes.view'], <CreditNotesPage />)} />
-        <Route path="reports" element={guard(['reports.sales'], <ReportsPage />)} />
         <Route path="reports/sales" element={guard(['reports.sales'], <SalesReportsPage />)} />
         <Route path="reports/graphs" element={guard(['reports.graphs'], <GraphReportsPage />)} />
+        <Route path="accounting" element={guard(['accounting.export'], <AccountingReportsPage />)} />
         <Route path="settings" element={guard(['settings.business', 'settings.gst', 'backups.manage'], <AdminSettingsPage />)} />
         <Route
           path="accounts"
@@ -119,9 +119,9 @@ function AppRoutes() {
         <Route path="orders" element={guard(['orders.process', 'billing.create'], <FulfillmentQueuePage />)} />
         <Route path="sales" element={guard(['invoices.view'], <SalesTransactionsPage />)} />
         <Route path="credit-notes" element={guard(['credit_notes.view'], <CreditNotesPage />)} />
-        <Route path="reports" element={guard(['reports.sales'], <ReportsPage />)} />
         <Route path="reports/sales" element={guard(['reports.sales'], <SalesReportsPage />)} />
         <Route path="reports/graphs" element={guard(['reports.graphs'], <GraphReportsPage />)} />
+        <Route path="accounting" element={guard(['accounting.export'], <AccountingReportsPage />)} />
         <Route path="inventory" element={guard(['inventory.view'], <WorkerInventoryPage />)} />
       </Route>
 

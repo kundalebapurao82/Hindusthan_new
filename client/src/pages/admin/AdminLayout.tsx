@@ -1,9 +1,9 @@
 import {
   Activity,
-  BarChart3,
   Boxes,
   ClipboardCheck,
   FileMinus,
+  FileSpreadsheet,
   FileText,
   Home,
   LineChart as LineChartIcon,
@@ -24,9 +24,9 @@ const ADMIN_NAV_ITEMS: readonly SidebarNavItem[] = [
   { to: '/admin/orders', label: 'Orders & Pending', icon: ClipboardCheck, anyOf: ['orders.process', 'billing.create'] },
   { to: '/admin/sales', label: 'Sales Transactions', icon: FileText, anyOf: ['invoices.view'] },
   { to: '/admin/credit-notes', label: 'Credit Notes', icon: FileMinus, anyOf: ['credit_notes.view'] },
-  { to: '/admin/reports', end: true, label: 'Reports & Summaries', icon: BarChart3, anyOf: ['reports.sales'] },
   { to: '/admin/reports/sales', label: 'Sales Overview', icon: TrendingUp, anyOf: ['reports.sales'] },
   { to: '/admin/reports/graphs', label: 'Graph Reports', icon: LineChartIcon, anyOf: ['reports.graphs'] },
+  { to: '/admin/accounting', label: 'Accounting & GST', icon: FileSpreadsheet, anyOf: ['accounting.export'] },
   {
     to: '/admin/accounts',
     label: 'Accounts & Parties',

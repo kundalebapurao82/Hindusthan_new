@@ -14,9 +14,9 @@ import { invoiceRouter } from './routes/invoiceRoutes';
 import { notificationRouter } from './routes/notificationRoutes';
 import { pendingRouter } from './routes/pendingRoutes';
 import { portalRouter } from './routes/portalRoutes';
-import { reportsRouter } from './routes/reportsRoutes';
 import { creditNoteRouter } from './routes/creditNoteRoutes';
 import { reportRouter } from './routes/reportRoutes';
+import { accountingRouter } from './routes/accountingRoutes';
 import { guardServedUploadFile, UPLOADS_ROOT } from './services/storageService';
 import { HttpError } from './utils/httpError';
 
@@ -80,9 +80,9 @@ export function createApp() {
   app.use('/api/pending-items', pendingRouter);
   app.use('/api/invoices', invoiceRouter);
   app.use('/api/notifications', notificationRouter);
-  app.use('/api/reports', reportsRouter);
   app.use('/api/credit-notes', creditNoteRouter);
   app.use('/api/reports', reportRouter);
+  app.use('/api/accounting', accountingRouter);
   app.use('/api', portalRouter);
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

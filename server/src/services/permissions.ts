@@ -24,6 +24,7 @@ export const PERMISSIONS = {
   'admins.manage': 'Create and manage Admin and Super Admin accounts',
   'reports.sales': 'View and export sales reports',
   'reports.graphs': 'View graph reports',
+  'accounting.export': 'Access Accounting & GST Reports and download accounting exports',
   'credit_notes.view': 'View credit notes',
   'credit_notes.create': 'Create credit notes',
   'credit_notes.cancel': 'Cancel credit notes',
@@ -53,7 +54,7 @@ const WORKER_DEFAULTS: Permission[] = [
   'billing.finalize',
   'invoices.view',
   'invoices.delete_after_save_as',
-  // Workers already had "Reports & Summaries" before roles became configurable
+  // Workers keep Sales Overview access by default
   'reports.sales',
 ];
 

@@ -24,6 +24,7 @@ export type Permission =
   | 'admins.manage'
   | 'reports.sales'
   | 'reports.graphs'
+  | 'accounting.export'
   | 'credit_notes.view'
   | 'credit_notes.create'
   | 'credit_notes.cancel'

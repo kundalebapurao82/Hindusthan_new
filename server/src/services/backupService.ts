@@ -118,9 +118,10 @@ export async function runSupabaseBackup(
     };
 
     // Sync in strict foreign-key dependency order using batched idempotent upserts
-    await upsertInBatches(shopSettings, (s) =>
-      remote.shopSettings.upsert({ where: { id: s.id }, create: s, update: s })
-    );
+    await upsertInBatches(shopSettings, (s) => {
+      const data = { ...s, accounting_config_json: jsonOrDbNull(s.accounting_config_json) };
+      return remote.shopSettings.upsert({ where: { id: s.id }, create: data, update: data });
+    });
     await upsertInBatches(users, (u) =>
       remote.user.upsert({ where: { id: u.id }, create: u, update: u })
     );

@@ -7,7 +7,7 @@ import { prisma } from '../src/lib/prisma';
 import { env } from '../src/config/env';
 import { AUTH_COOKIE_NAME, signAuthToken } from '../src/utils/jwt';
 
-describe('Module 9: Reports & Summaries (Sales, Party, Product, GST + Excel/PDF) & Backups', () => {
+describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
   let server: http.Server;
   let baseUrl = '';
 
@@ -267,73 +267,6 @@ describe('Module 9: Reports & Summaries (Sales, Party, Product, GST + Excel/PDF)
     prisma.creditNoteItem.findMany = orig.creditNoteItemFindMany;
     prisma.rolePermission.findMany = orig.rolePermissionFindMany;
     await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
-
-  it('serves Sales Register, Party Summary, Company/Product Summary & GST Summary + XLSX/PDF exports', async () => {
-    const workerToken = signAuthToken({ sub: 'worker-1', role: Role.WORKER, tv: 0 });
-
-    const sr = await fetch(`${baseUrl}/api/reports/sales-register?period=month`, {
-      headers: { Cookie: `${AUTH_COOKIE_NAME}=${workerToken}` },
-    });
-    assert.equal(sr.status, 200);
-    const srJson = (await sr.json()) as {
-      rows: Array<{ invoiceNo: string; grandTotal: number }>;
-      totals: { invoiceCount: number; grandTotal: number };
-    };
-    assert.equal(srJson.totals.invoiceCount, 1);
-    assert.equal(srJson.rows[0].invoiceNo, '401/26-27');
-
-    const ps = await fetch(`${baseUrl}/api/reports/party-summary?period=fy`, {
-      headers: { Cookie: `${AUTH_COOKIE_NAME}=${workerToken}` },
-    });
-    assert.equal(ps.status, 200);
-    const psJson = (await ps.json()) as {
-      rows: Array<{ partyName: string; totalBilledValue: number }>;
-    };
-    assert.equal(psJson.rows[0].partyName, 'Patil Garments');
-    assert.equal(psJson.rows[0].totalBilledValue, 4489);
-
-    const prs = await fetch(`${baseUrl}/api/reports/product-summary`, {
-      headers: { Cookie: `${AUTH_COOKIE_NAME}=${workerToken}` },
-    });
-    assert.equal(prs.status, 200);
-    const prsJson = (await prs.json()) as {
-      companyRows: Array<{ companyName: string; totalPcs: number }>;
-      productRows: Array<{ productName: string; totalSalesValue: number }>;
-    };
-    assert.equal(prsJson.companyRows[0].companyName, 'AARINA');
-    assert.equal(prsJson.companyRows[0].totalPcs, 30);
-    assert.equal(prsJson.productRows[0].totalSalesValue, 4500);
-
-    const gst = await fetch(`${baseUrl}/api/reports/gst-summary`, {
-      headers: { Cookie: `${AUTH_COOKIE_NAME}=${workerToken}` },
-    });
-    assert.equal(gst.status, 200);
-    const gstJson = (await gst.json()) as {
-      slabRows: Array<{ gstPct: number; supplyType: string; totalTax: number }>;
-      b2bVsB2cRows: Array<{ category: string; invoiceCount: number }>;
-      hsnRows: Array<{ hsnCode: string }>;
-    };
-    assert.equal(gstJson.slabRows[0].gstPct, 5);
-    assert.match(gstJson.b2bVsB2cRows[0].category, /Registered B2B/);
-    assert.equal(gstJson.hsnRows[0].hsnCode, '6212');
-
-    // Export Excel (.xlsx) and PDF
-    const xlsxRes = await fetch(`${baseUrl}/api/reports/export?tab=gst-summary&format=xlsx`, {
-      headers: { Cookie: `${AUTH_COOKIE_NAME}=${workerToken}` },
-    });
-    assert.equal(xlsxRes.status, 200);
-    assert.ok(xlsxRes.headers.get('content-type')?.includes('spreadsheetml'));
-    const xlsxBuf = Buffer.from(await xlsxRes.arrayBuffer());
-    assert.equal(xlsxBuf.subarray(0, 2).toString('ascii'), 'PK');
-
-    const pdfRes = await fetch(`${baseUrl}/api/reports/export?tab=sales-register&format=pdf`, {
-      headers: { Cookie: `${AUTH_COOKIE_NAME}=${workerToken}` },
-    });
-    assert.equal(pdfRes.status, 200);
-    assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
-    const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
-    assert.equal(pdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
   });
 
   it('allows ADMIN-only database backup status, local JSON export & graceful unconfigured Supabase response', async () => {
