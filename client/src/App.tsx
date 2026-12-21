@@ -21,8 +21,12 @@ import { SalesReportsPage } from './pages/reports/SalesReportsPage';
 import { AccountingReportsPage } from './pages/shared/AccountingReportsPage';
 import { CreateOrderPage } from './pages/shared/CreateOrderPage';
 import { CreditNotesPage } from './pages/shared/CreditNotesPage';
+import { DebitNotesPage } from './pages/shared/DebitNotesPage';
+import { ExpensesPage } from './pages/shared/ExpensesPage';
+import { PurchasesPage } from './pages/shared/PurchasesPage';
 import { SalesTransactionsPage } from './pages/shared/SalesTransactionsPage';
 import { StaffHomePage } from './pages/shared/StaffHomePage';
+import { SuppliersPage } from './pages/shared/SuppliersPage';
 import { FulfillmentQueuePage } from './pages/worker/FulfillmentQueuePage';
 import { WorkerInventoryPage } from './pages/worker/WorkerInventoryPage';
 import { WorkerLayout } from './pages/worker/WorkerLayout';
@@ -111,6 +115,10 @@ function AppRoutes() {
         <Route path="orders" element={guard(['orders.process', 'billing.create'], <FulfillmentQueuePage />)} />
         <Route path="sales" element={guard(['invoices.view'], <SalesTransactionsPage />)} />
         <Route path="credit-notes" element={guard(['credit_notes.view'], <CreditNotesPage />)} />
+        <Route path="purchases" element={guard(['purchases.view', 'purchases.manage'], <PurchasesPage />)} />
+        <Route path="suppliers" element={guard(['suppliers.manage', 'purchases.view', 'purchases.manage'], <SuppliersPage />)} />
+        <Route path="debit-notes" element={guard(['debit_notes.manage', 'purchases.view', 'purchases.manage'], <DebitNotesPage />)} />
+        <Route path="expenses" element={guard(['expenses.manage', 'purchases.view'], <ExpensesPage />)} />
         <Route path="reports/sales" element={guard(['reports.sales'], <SalesReportsPage />)} />
         <Route path="reports/graphs" element={guard(['reports.graphs'], <GraphReportsPage />)} />
         <Route path="accounting" element={guard(['accounting.export'], <AccountingReportsPage />)} />
@@ -140,6 +148,10 @@ function AppRoutes() {
         <Route path="orders" element={guard(['orders.process', 'billing.create'], <FulfillmentQueuePage />)} />
         <Route path="sales" element={guard(['invoices.view'], <SalesTransactionsPage />)} />
         <Route path="credit-notes" element={guard(['credit_notes.view'], <CreditNotesPage />)} />
+        <Route path="purchases" element={guard(['purchases.view', 'purchases.manage'], <PurchasesPage />)} />
+        <Route path="suppliers" element={guard(['suppliers.manage', 'purchases.view', 'purchases.manage'], <SuppliersPage />)} />
+        <Route path="debit-notes" element={guard(['debit_notes.manage', 'purchases.view', 'purchases.manage'], <DebitNotesPage />)} />
+        <Route path="expenses" element={guard(['expenses.manage', 'purchases.view'], <ExpensesPage />)} />
         <Route path="reports/sales" element={guard(['reports.sales'], <SalesReportsPage />)} />
         <Route path="reports/graphs" element={guard(['reports.graphs'], <GraphReportsPage />)} />
         <Route path="accounting" element={guard(['accounting.export'], <AccountingReportsPage />)} />

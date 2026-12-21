@@ -9,6 +9,8 @@ interface GstSettingsDto {
   gst_rate_high?: number | string | null;
   credit_note_prefix?: string | null;
   credit_note_seq?: number | null;
+  debit_note_prefix?: string | null;
+  debit_note_seq?: number | null;
 }
 
 const field =
@@ -21,7 +23,15 @@ export function GstSettingsPanel() {
     queryKey: ['admin-settings'],
     queryFn: () => apiFetch<{ settings: GstSettingsDto }>('/api/admin/settings'),
   });
-  const [form, setForm] = useState({ threshold: '2500', low: '5', high: '18', prefix: 'CN', seq: '1' });
+  const [form, setForm] = useState({
+    threshold: '2500',
+    low: '5',
+    high: '18',
+    prefix: 'CN',
+    seq: '1',
+    dnPrefix: 'DN',
+    dnSeq: '1',
+  });
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -33,6 +43,8 @@ export function GstSettingsPanel() {
       high: String(Number(s.gst_rate_high ?? 18)),
       prefix: s.credit_note_prefix ?? 'CN',
       seq: String(s.credit_note_seq ?? 1),
+      dnPrefix: s.debit_note_prefix ?? 'DN',
+      dnSeq: String(s.debit_note_seq ?? 1),
     });
   }, [data]);
 
@@ -46,6 +58,8 @@ export function GstSettingsPanel() {
           gst_rate_high: Number(form.high),
           credit_note_prefix: form.prefix.trim(),
           credit_note_seq: Number(form.seq),
+          debit_note_prefix: form.dnPrefix.trim() || 'DN',
+          debit_note_seq: Number(form.dnSeq) || 1,
         }),
       }),
     onSuccess: () => {
@@ -105,6 +119,14 @@ export function GstSettingsPanel() {
         <label className="block">
           <span className="block text-xs font-semibold text-slate-700 mb-1">Next credit note no.</span>
           <input className={field} type="number" min={1} step={1} required value={form.seq} onChange={set('seq')} />
+        </label>
+        <label className="block">
+          <span className="block text-xs font-semibold text-slate-700 mb-1">Debit note prefix</span>
+          <input className={field} maxLength={10} required value={form.dnPrefix} onChange={set('dnPrefix')} />
+        </label>
+        <label className="block">
+          <span className="block text-xs font-semibold text-slate-700 mb-1">Next debit note no.</span>
+          <input className={field} type="number" min={1} step={1} required value={form.dnSeq} onChange={set('dnSeq')} />
         </label>
         <div className="sm:col-span-5 flex justify-end">
           <button

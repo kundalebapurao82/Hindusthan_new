@@ -16,6 +16,26 @@ import {
   toRupees,
   type LoadedAccountingDataset,
 } from './accountingNormalizer';
+import {
+  buildCashOrBankBookSheet,
+  buildDayBookSheet,
+  buildDebitNotesSheet,
+  buildExpenseRegisterSheet,
+  buildExtendedSalesSummarySheet,
+  buildFinalAccountsSheets,
+  buildGstr3bNetSheet,
+  buildOutstandingPayableSheet,
+  buildOutstandingReceivableSheet,
+  buildPartyLedgerSheet,
+  buildPurchaseItcSheet,
+  buildPurchaseRegisterSheet,
+  buildSalesVsPurchaseMarginSheet,
+  buildSlowMovingStockSheet,
+  buildStockLedgerSheet,
+  buildSupplierPaymentsSheet,
+  collectExtendedGstWarnings,
+  loadExtendedAccountingData,
+} from './miracleReportsService';
 
 export interface ColumnMeta {
   key: string;
@@ -496,10 +516,10 @@ export async function buildPartyMasterSheet(
     filters.partyScope === 'active_in_period'
       ? { tenant_id: ds.tenantId, id: { in: [...periodPartyIds] } }
       : {
-          tenant_id: ds.tenantId,
-          is_active: true,
-          ...(filters.partyId ? { id: filters.partyId } : {}),
-        };
+        tenant_id: ds.tenantId,
+        is_active: true,
+        ...(filters.partyId ? { id: filters.partyId } : {}),
+      };
 
   const parties = await prisma.party.findMany({
     where,
@@ -1870,7 +1890,7 @@ export async function getAccountingOverview(tenantId: string, filters: Accountin
     ...ds.payments.map((p) => p.partyId),
   ]);
 
-  const [allParties, closingStockVariants] = await Promise.all([
+  const [allParties, closingStockVariants, extData, companies, categories] = await Promise.all([
     prisma.party.findMany({
       where: { tenant_id: tenantId },
       select: { id: true, firm_name: true, is_active: true },
@@ -1885,6 +1905,13 @@ export async function getAccountingOverview(tenantId: string, filters: Accountin
         },
       },
     }),
+    loadExtendedAccountingData(ds, filters),
+    prisma.company
+      .findMany({ where: { tenant_id: tenantId }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
+      .catch(() => []),
+    prisma.category
+      .findMany({ where: { tenant_id: tenantId }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
+      .catch(() => []),
   ]);
 
   const allActivePartiesCount = allParties.filter((p) => p.is_active).length;
@@ -1899,6 +1926,30 @@ export async function getAccountingOverview(tenantId: string, filters: Accountin
   const salesSlabRowCount = ds.invoices.reduce((s, i) => s + i.slabRows.length, 0);
   const salesItemRowCount = ds.invoices.reduce((s, i) => s + i.itemRows.length, 0);
   const cnRowCount = ds.activeCreditNotes.reduce((s, c) => s + c.slabRows.length, 0);
+  const totalPurchasesP = extData.purchasesInPeriod.reduce((s, p) => s + toPaise(p.grand_total), 0);
+  const totalDebitNotesP = extData.debitNotesInPeriod.reduce((s, d) => s + toPaise(d.total_amount), 0);
+  const totalExpensesP = extData.expensesInPeriod.reduce((s, e) => s + toPaise(e.total_amount), 0);
+  const gstr3bNet = buildGstr3bNetSheet(ds, extData);
+  const extraWarnings = collectExtendedGstWarnings(extData);
+  const dayBookRowsCount =
+    ds.invoices.length +
+    extData.purchasesInPeriod.length +
+    ds.payments.length +
+    extData.supplierPaymentsInPeriod.length +
+    ds.activeCreditNotes.length +
+    extData.debitNotesInPeriod.length +
+    extData.expensesInPeriod.length;
+
+  const citySet = new Set<string>();
+  const stateSet = new Set<string>();
+  for (const p of extData.parties) {
+    if (p.city?.trim()) citySet.add(p.city.trim());
+    if (p.state?.trim()) stateSet.add(canonicalStateName(p.state));
+  }
+  for (const s of extData.suppliers) {
+    if (s.city?.trim()) citySet.add(s.city.trim());
+    if (s.state?.trim()) stateSet.add(canonicalStateName(s.state));
+  }
 
   return {
     period: {
@@ -1913,6 +1964,14 @@ export async function getAccountingOverview(tenantId: string, filters: Accountin
       id: p.id,
       label: p.is_active ? p.firm_name : `${p.firm_name} (inactive)`,
     })),
+    suppliers: extData.suppliers.map((s) => ({
+      id: s.id,
+      label: s.is_active ? s.firm_name : `${s.firm_name} (inactive)`,
+    })),
+    companies: companies.map((c) => ({ id: c.id, label: c.name })),
+    categories: categories.map((c) => ({ id: c.id, label: c.name })),
+    cities: [...citySet].sort(),
+    states: [...stateSet].sort(),
     kpis: {
       gross_sales: toRupees(salesTotalP),
       active_credit_notes: toRupees(cnTotalP),
@@ -1920,8 +1979,14 @@ export async function getAccountingOverview(tenantId: string, filters: Accountin
       net_gst_liability: toRupees(salesTaxP - cnTaxP),
       payments_received: toRupees(paymentsTotalP),
       closing_stock_value: toRupees(closingStockValueP),
+      total_purchases: toRupees(totalPurchasesP - totalDebitNotesP),
+      eligible_itc: toRupees(gstr3bNet.inIgstP + gstr3bNet.inCgstP + gstr3bNet.inSgstP),
+      net_gst_payable: toRupees(gstr3bNet.netPayableP),
+      total_expenses: toRupees(totalExpensesP),
       invoice_count: ds.invoices.length,
+      purchase_count: extData.purchasesInPeriod.length,
       credit_note_count: ds.activeCreditNotes.length,
+      debit_note_count: extData.debitNotesInPeriod.length,
       cancelled_credit_note_count: ds.cancelledCreditNotes.length,
       payment_count: ds.payments.length,
     },
@@ -1933,8 +1998,26 @@ export async function getAccountingOverview(tenantId: string, filters: Accountin
       reconciliation: periodPartyIds.size,
       'closing-stock': closingStockVariants.length,
       'gstr1-summary': ds.invoices.length + ds.activeCreditNotes.length,
+      'party-ledger': extData.parties.length + extData.suppliers.length,
+      'day-book': dayBookRowsCount,
+      'cash-book': ds.payments.length + extData.supplierPaymentsInPeriod.length + extData.expensesInPeriod.length,
+      'bank-book': ds.payments.length + extData.supplierPaymentsInPeriod.length + extData.expensesInPeriod.length,
+      'purchase-register': extData.purchasesInPeriod.length,
+      'debit-notes': extData.debitNotesInPeriod.length,
+      'supplier-payments': extData.supplierPaymentsInPeriod.length,
+      'expense-register': extData.expensesInPeriod.length,
+      'outstanding-receivable': ds.invoices.length,
+      'outstanding-payable': extData.purchasesInPeriod.length,
+      'stock-ledger': closingStockVariants.length,
+      'slow-moving-stock': closingStockVariants.length,
+      'sales-purchase-margin': 1,
+      'purchase-itc-register': extData.purchasesInPeriod.filter((p) => p.itc_eligible).length,
+      'gstr3b-net': 3,
+      'trial-balance': 10,
+      'trading-pl': 9,
+      'balance-sheet': 8,
     },
-    warnings: ds.warnings,
+    warnings: [...ds.warnings, ...extraWarnings],
   };
 }
 
@@ -1944,13 +2027,23 @@ async function resolveSheetsForReport(
   filters: AccountingFilterInput
 ): Promise<{ sheets: TableSheetSpec[]; fileBase: string; title: string }> {
   const periodSlug = `${ds.period.fromDate}_to_${ds.period.toDate}`;
+  const effectiveView = filters.viewMode ?? filters.mode;
+
   switch (reportKey) {
-    case 'sales-vouchers':
+    case 'sales-vouchers': {
+      if (effectiveView === 'party_wise' || effectiveView === 'month_wise' || effectiveView === 'brand_wise') {
+        return {
+          sheets: [buildExtendedSalesSummarySheet(ds, effectiveView)],
+          fileBase: `Sales_${effectiveView}_${periodSlug}`,
+          title: `Sales Summary (${effectiveView.replace('_', ' ')})`,
+        };
+      }
       return {
         sheets: [buildSalesVoucherSheet(ds, filters.mode)],
         fileBase: `Sales_Vouchers_${periodSlug}`,
         title: `Sales Register (${filters.mode === 'item_wise' ? 'Item-Wise' : 'Bill/Slab-Wise'})`,
       };
+    }
     case 'credit-notes':
       return {
         sheets: [buildCreditNotesSheet(ds)],
@@ -1987,6 +2080,152 @@ async function resolveSheetsForReport(
         fileBase: `GSTR1_GSTR3B_Pack_${periodSlug}`,
         title: 'GSTR-1 & GSTR-3B Filing Summary',
       };
+    case 'party-ledger': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildPartyLedgerSheet(ds, ext, filters)],
+        fileBase: `Party_Wise_Ledger_${periodSlug}`,
+        title: 'Party-Wise Ledger (Retailers & Suppliers)',
+      };
+    }
+    case 'day-book': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildDayBookSheet(ds, ext, filters)],
+        fileBase: `Day_Book_${periodSlug}`,
+        title: 'Day Book (All Vouchers)',
+      };
+    }
+    case 'cash-book': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildCashOrBankBookSheet(ds, ext, 'CASH')],
+        fileBase: `Cash_Book_${periodSlug}`,
+        title: 'Cash Book',
+      };
+    }
+    case 'bank-book': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildCashOrBankBookSheet(ds, ext, 'BANK')],
+        fileBase: `Bank_UPI_Book_${periodSlug}`,
+        title: 'Bank & UPI Book',
+      };
+    }
+    case 'purchase-register': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildPurchaseRegisterSheet(ds, ext, effectiveView)],
+        fileBase: `Purchase_Register_${periodSlug}`,
+        title: `Purchase Register (${effectiveView.replace('_', ' ')})`,
+      };
+    }
+    case 'debit-notes': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildDebitNotesSheet(ds, ext)],
+        fileBase: `Debit_Notes_${periodSlug}`,
+        title: 'Debit Notes (Purchase Returns) Register',
+      };
+    }
+    case 'supplier-payments': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildSupplierPaymentsSheet(ds, ext)],
+        fileBase: `Supplier_Payments_${periodSlug}`,
+        title: 'Supplier Payments Register',
+      };
+    }
+    case 'expense-register': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildExpenseRegisterSheet(ds, ext)],
+        fileBase: `Expense_Register_${periodSlug}`,
+        title: 'Business & GST Expense Register',
+      };
+    }
+    case 'outstanding-receivable': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [await buildOutstandingReceivableSheet(ds, ext, filters)],
+        fileBase: `Bill_Receivable_Ageing_${ds.period.toDate}`,
+        title: 'Bill-to-Bill Receivable & Ageing (Retailers)',
+      };
+    }
+    case 'outstanding-payable': {
+      return {
+        sheets: [await buildOutstandingPayableSheet(ds, filters)],
+        fileBase: `Bill_Payable_Ageing_${ds.period.toDate}`,
+        title: 'Bill-to-Bill Payable & Ageing (Factories)',
+      };
+    }
+    case 'stock-ledger': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      const { spec } = await buildStockLedgerSheet(ds, ext);
+      return {
+        sheets: [spec],
+        fileBase: `Stock_Movement_Ledger_${periodSlug}`,
+        title: 'Item-Wise Stock Ledger (Inward vs Outward)',
+      };
+    }
+    case 'slow-moving-stock':
+      return {
+        sheets: [await buildSlowMovingStockSheet(ds, filters.slowDays)],
+        fileBase: `Slow_Moving_Stock_${filters.slowDays}d_${ds.period.toDate}`,
+        title: `Non-Moving / Slow-Moving Stock (${filters.slowDays}+ Days)`,
+      };
+    case 'sales-purchase-margin': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildSalesVsPurchaseMarginSheet(ds, ext)],
+        fileBase: `Sales_vs_Purchase_Margin_${periodSlug}`,
+        title: 'Sales vs Purchase & Gross Margin Analysis',
+      };
+    }
+    case 'purchase-itc-register': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      return {
+        sheets: [buildPurchaseItcSheet(ds, ext)],
+        fileBase: `Purchase_ITC_Register_${periodSlug}`,
+        title: 'Purchase Input Tax Credit (ITC / GSTR-2B) Register',
+      };
+    }
+    case 'gstr3b-net': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      const { spec } = buildGstr3bNetSheet(ds, ext);
+      return {
+        sheets: [spec],
+        fileBase: `GSTR3B_Net_Liability_${periodSlug}`,
+        title: 'GSTR-3B Net Tax Liability (Output - Input ITC)',
+      };
+    }
+    case 'trial-balance': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      const { trialBalance } = await buildFinalAccountsSheets(ds, ext);
+      return {
+        sheets: [trialBalance],
+        fileBase: `Trial_Balance_${ds.period.toDate}`,
+        title: 'Trial Balance',
+      };
+    }
+    case 'trading-pl': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      const { tradingPl } = await buildFinalAccountsSheets(ds, ext);
+      return {
+        sheets: [tradingPl],
+        fileBase: `Trading_And_PL_${periodSlug}`,
+        title: 'Trading & Profit & Loss Account',
+      };
+    }
+    case 'balance-sheet': {
+      const ext = await loadExtendedAccountingData(ds, filters);
+      const { balanceSheet } = await buildFinalAccountsSheets(ds, ext);
+      return {
+        sheets: [balanceSheet],
+        fileBase: `Balance_Sheet_${ds.period.toDate}`,
+        title: `Balance Sheet as on ${ds.period.toDate}`,
+      };
+    }
   }
 }
 
@@ -2069,7 +2308,7 @@ function buildAccountingGuideText(ds: LoadedAccountingDataset, preset: SoftwareP
     'RECOMMENDED IMPORT SEQUENCE (MIRACLE / TALLYPRIME / BUSY / ZOHO):',
     'Step 1: Import Party_Master first so all customer ledgers exist under Sundry Debtors.',
     'Step 2: Ensure GST Sales ledgers exist (configured templates: ' +
-      `${ds.config.salesLedgerLocalTemplate}, ${ds.config.salesLedgerIgstTemplate}, ${ds.config.salesReturnLedger}, ${ds.config.chargesLedger}, ${ds.config.roundOffLedger}).`,
+    `${ds.config.salesLedgerLocalTemplate}, ${ds.config.salesLedgerIgstTemplate}, ${ds.config.salesReturnLedger}, ${ds.config.chargesLedger}, ${ds.config.roundOffLedger}).`,
     'Step 3: Import Sales_Vouchers, then Credit_Notes, then Receipt_Vouchers.',
     'Step 4: Cross-check closing party balances against Party_Ledger_Reconciliation -> All_Parties_Summary.',
     'Step 5: Use GSTR1_GSTR3B_Pack sheets (b2b, b2cs, cdnr, cdnur, hsn_b2b, hsn_b2c, docs, gstr3b_summary) for GST Portal filing & CA verification.',
@@ -2087,20 +2326,41 @@ export async function exportCompleteAccountingZip(
   const ds = await loadAccountingDataset(tenantId, filters);
   const periodSlug = `${ds.period.fromDate}_to_${ds.period.toDate}`;
 
-  const [partyMasterSheet, reconciliationSheets, closingStockSheet] = await Promise.all([
+  const ext = await loadExtendedAccountingData(ds, filters);
+  const [
+    partyMasterSheet,
+    reconciliationSheets,
+    closingStockSheet,
+    outstandingRec,
+    outstandingPay,
+    stockLedger,
+    finalAccounts,
+  ] = await Promise.all([
     buildPartyMasterSheet(ds, filters),
     buildReconciliationSheets(ds, filters),
     buildClosingStockSheet(ds),
+    buildOutstandingReceivableSheet(ds, ext, filters),
+    buildOutstandingPayableSheet(ds, filters),
+    buildStockLedgerSheet(ds, ext),
+    buildFinalAccountsSheets(ds, ext),
   ]);
 
   const files: Array<{ name: string; sheets: TableSheetSpec[] }> = [
     { name: `Sales_Vouchers_${periodSlug}.xlsx`, sheets: [buildSalesVoucherSheet(ds, filters.mode)] },
+    { name: `Purchase_Register_${periodSlug}.xlsx`, sheets: [buildPurchaseRegisterSheet(ds, ext, 'bill_wise')] },
     { name: `Credit_Notes_${periodSlug}.xlsx`, sheets: [buildCreditNotesSheet(ds)] },
+    { name: `Debit_Notes_${periodSlug}.xlsx`, sheets: [buildDebitNotesSheet(ds, ext)] },
     { name: `Receipt_Vouchers_${periodSlug}.xlsx`, sheets: [buildReceiptVouchersSheet(ds)] },
+    { name: `Supplier_Payments_${periodSlug}.xlsx`, sheets: [buildSupplierPaymentsSheet(ds, ext)] },
+    { name: `Expense_Register_${periodSlug}.xlsx`, sheets: [buildExpenseRegisterSheet(ds, ext)] },
     { name: `Party_Master_${periodSlug}.xlsx`, sheets: [partyMasterSheet] },
+    { name: `Party_Wise_Ledger_${periodSlug}.xlsx`, sheets: [buildPartyLedgerSheet(ds, ext, filters)] },
+    { name: `Day_Cash_Bank_Books_${periodSlug}.xlsx`, sheets: [buildDayBookSheet(ds, ext, filters), buildCashOrBankBookSheet(ds, ext, 'CASH'), buildCashOrBankBookSheet(ds, ext, 'BANK')] },
     { name: `Party_Ledger_Reconciliation_${periodSlug}.xlsx`, sheets: reconciliationSheets },
-    { name: `Closing_Stock_Valuation_${ds.period.toDate}.xlsx`, sheets: [closingStockSheet] },
-    { name: `GSTR1_GSTR3B_Pack_${periodSlug}.xlsx`, sheets: buildGstr1Sheets(ds) },
+    { name: `Outstanding_Receivable_Payable_${ds.period.toDate}.xlsx`, sheets: [outstandingRec, outstandingPay] },
+    { name: `Closing_Stock_Valuation_${ds.period.toDate}.xlsx`, sheets: [closingStockSheet, stockLedger.spec] },
+    { name: `GSTR1_GSTR3B_Pack_${periodSlug}.xlsx`, sheets: [...buildGstr1Sheets(ds), buildPurchaseItcSheet(ds, ext), buildGstr3bNetSheet(ds, ext).spec] },
+    { name: `Final_Accounts_${periodSlug}.xlsx`, sheets: [finalAccounts.trialBalance, finalAccounts.tradingPl, finalAccounts.balanceSheet] },
   ];
 
   const buffers = await Promise.all(files.map((f) => workbookBuffer(f.sheets, ds.seller.firmName)));

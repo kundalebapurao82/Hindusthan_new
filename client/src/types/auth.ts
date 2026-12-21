@@ -47,7 +47,11 @@ export interface PartyDto {
   gstin: string;
   bill_address: string;
   ship_address: string;
+  city?: string;
   state: string;
+  opening_balance?: number;
+  opening_balance_type?: 'DR' | 'CR';
+  credit_days?: number;
   shop_id_opt: string | null;
   is_active: boolean;
   created_at?: string;

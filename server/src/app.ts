@@ -18,6 +18,12 @@ import { creditNoteRouter } from './routes/creditNoteRoutes';
 import { reportRouter } from './routes/reportRoutes';
 import { accountingRouter } from './routes/accountingRoutes';
 import { platformRouter } from './routes/platformRoutes';
+import {
+  debitNoteRouter,
+  expenseRouter,
+  purchaseRouter,
+  supplierRouter,
+} from './routes/purchaseRoutes';
 import { guardServedUploadFile, UPLOADS_ROOT } from './services/storageService';
 import { HttpError } from './utils/httpError';
 
@@ -80,6 +86,10 @@ export function createApp() {
   app.use('/api/invoices', invoiceRouter);
   app.use('/api/notifications', notificationRouter);
   app.use('/api/credit-notes', creditNoteRouter);
+  app.use('/api/purchases', purchaseRouter);
+  app.use('/api/suppliers', supplierRouter);
+  app.use('/api/debit-notes', debitNoteRouter);
+  app.use('/api/expenses', expenseRouter);
   app.use('/api/reports', reportRouter);
   app.use('/api/accounting', accountingRouter);
   app.use('/api/platform', platformRouter);

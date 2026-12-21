@@ -24,6 +24,8 @@ interface ShopSettingsDto {
   invoice_seq: number;
   invoice_fy: string;
   terms_of_payment: string;
+  opening_cash_balance?: number | string | null;
+  opening_bank_balance?: number | string | null;
 }
 
 export function AdminSettingsPage() {
@@ -154,6 +156,8 @@ export function AdminSettingsPage() {
           invoice_seq: Number(form.invoice_seq),
           invoice_fy: form.invoice_fy,
           terms_of_payment: form.terms_of_payment,
+          opening_cash_balance: Number(form.opening_cash_balance ?? 0),
+          opening_bank_balance: Number(form.opening_bank_balance ?? 0),
         }),
       });
     },
@@ -426,6 +430,34 @@ export function AdminSettingsPage() {
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Opening Cash Balance (₹)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={Number(form.opening_cash_balance ?? 0)}
+                onChange={(e) => setForm({ ...form, opening_cash_balance: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Opening Bank Balance (₹)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={Number(form.opening_bank_balance ?? 0)}
+                onChange={(e) => setForm({ ...form, opening_bank_balance: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg tabular-nums"
+              />
             </div>
           </div>
         </section>

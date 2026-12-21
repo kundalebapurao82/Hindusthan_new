@@ -149,6 +149,8 @@ export const shopSettingsSchema = z.object({
   invoice_seq: z.coerce.number().int().positive(),
   invoice_fy: z.string().trim().min(3).max(20),
   terms_of_payment: z.string().trim().min(1).max(200),
+  opening_cash_balance: z.coerce.number().finite().min(0).max(100_000_000).optional(),
+  opening_bank_balance: z.coerce.number().finite().min(0).max(100_000_000).optional(),
 });
 
 export const createUserAccountSchema = z.object({
@@ -179,6 +181,14 @@ export const gstSettingsSchema = z
       .max(10)
       .regex(/^[A-Za-z0-9-]+$/, 'Prefix can contain letters, numbers and -'),
     credit_note_seq: z.coerce.number().int().positive(),
+    debit_note_prefix: z
+      .string()
+      .trim()
+      .min(1)
+      .max(10)
+      .regex(/^[A-Za-z0-9-]+$/, 'Prefix can contain letters, numbers and -')
+      .optional(),
+    debit_note_seq: z.coerce.number().int().positive().optional(),
   })
   .refine((v) => v.gst_rate_high >= v.gst_rate_low, {
     message: 'Higher slab rate cannot be lower than the lower slab rate',

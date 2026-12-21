@@ -77,7 +77,17 @@ export const partyUpsertSchema = z.object({
   gstin: gstinSchema,
   bill_address: z.string().trim().min(5, 'Full Bill-To address is required').max(500),
   ship_address: z.string().trim().min(5, 'Full Ship-To address is required').max(500),
+  city: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .or(z.literal(''))
+    .transform((v) => (v ?? '').trim()),
   state: z.string().trim().min(2, 'State is required').max(80),
+  opening_balance: z.coerce.number().finite().min(0).max(100_000_000).optional().default(0),
+  opening_balance_type: z.enum(['DR', 'CR']).optional().default('DR'),
+  credit_days: z.coerce.number().int().min(0).max(3650).optional().default(30),
   shop_id_opt: z
     .string()
     .trim()

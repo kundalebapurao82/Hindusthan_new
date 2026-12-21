@@ -80,9 +80,15 @@ model Tenant {
   payments            Payment[]
   credit_notes        CreditNote[]
   credit_note_items   CreditNoteItem[]
-  role_permissions    RolePermission[]
-  purchase_invoices   PurchaseInvoice[]
-  activity_logs       ActivityLog[]
+  role_permissions       RolePermission[]
+  purchase_invoices      PurchaseInvoice[]
+  purchase_invoice_items PurchaseInvoiceItem[]
+  suppliers              Supplier[]
+  debit_notes            DebitNote[]
+  debit_note_items       DebitNoteItem[]
+  supplier_payments      SupplierPayment[]
+  expense_vouchers       ExpenseVoucher[]
+  activity_logs          ActivityLog[]
   notifications       Notification[]
   uploaded_assets     UploadedAsset[]
   backup_logs         BackupLog[]
@@ -110,8 +116,11 @@ model User {
   purchase_invoices PurchaseInvoice[] @relation("CreatedPurchaseInvoices")
   activity_logs     ActivityLog[]
   notifications     Notification[]
-  recorded_payments Payment[]         @relation("RecordedPayments")
-  created_credits   CreditNote[]      @relation("CreatedCreditNotes")
+  recorded_payments          Payment[]         @relation("RecordedPayments")
+  created_credits            CreditNote[]      @relation("CreatedCreditNotes")
+  recorded_supplier_payments SupplierPayment[] @relation("RecordedSupplierPayments")
+  created_debit_notes        DebitNote[]       @relation("CreatedDebitNotes")
+  created_expenses           ExpenseVoucher[]  @relation("CreatedExpenses")
 
   @@index([tenant_id])
   @@index([mobile])
@@ -144,11 +153,15 @@ model Party {
   owner_name   String
   mobile       String
   email        String?
-  gstin        String   @default("")
-  bill_address String
-  ship_address String
-  state        String
-  shop_id_opt  String?
+  gstin                String   @default("")
+  bill_address         String
+  ship_address         String
+  city                 String   @default("")
+  state                String
+  opening_balance      Decimal  @default(0) @db.Decimal(12, 2)
+  opening_balance_type String   @default("DR")
+  credit_days          Int      @default(30)
+  shop_id_opt          String?
   is_active    Boolean  @default(true)
   created_at   DateTime @default(now())
   updated_at   DateTime @updatedAt
@@ -203,6 +216,10 @@ model ShopSettings {
   gst_rate_high          Decimal  @default(18) @db.Decimal(5, 2)
   credit_note_prefix     String   @default("CN")
   credit_note_seq        Int      @default(1)
+  debit_note_prefix      String   @default("DN")
+  debit_note_seq         Int      @default(1)
+  opening_cash_balance   Decimal  @default(0) @db.Decimal(12, 2)
+  opening_bank_balance   Decimal  @default(0) @db.Decimal(12, 2)
   accounting_config_json Json?
   updated_at             DateTime @updatedAt
 
@@ -288,9 +305,11 @@ model ProductVariant {
 
   tenant        Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   product       Product            @relation(fields: [product_id], references: [id], onDelete: Cascade)
-  order_items   OrderItem[]
-  pending_items PendingOrderItem[]
-  credit_items  CreditNoteItem[]
+  order_items            OrderItem[]
+  pending_items          PendingOrderItem[]
+  credit_items           CreditNoteItem[]
+  purchase_invoice_items PurchaseInvoiceItem[]
+  debit_note_items       DebitNoteItem[]
 
   @@unique([product_id, color, size])
   @@index([tenant_id])
@@ -578,24 +597,234 @@ model RolePermission {
   @@map("role_permissions")
 }
 
-model PurchaseInvoice {
-  id            String   @id @default(uuid())
-  tenant_id     String
-  supplier_name String
-  invoice_no    String
-  invoice_date  DateTime
-  amount        Decimal  @db.Decimal(12, 2)
-  scan_url      String?
-  created_by    String?
-  created_at    DateTime @default(now())
+model Supplier {
+  id                   String   @id @default(uuid())
+  tenant_id            String
+  firm_name            String
+  contact_person       String?
+  mobile               String?
+  email                String?
+  gstin                String   @default("")
+  address              String   @default("")
+  city                 String   @default("")
+  state                String   @default("Maharashtra")
+  opening_balance      Decimal  @default(0) @db.Decimal(12, 2)
+  opening_balance_type String   @default("CR")
+  credit_days          Int      @default(30)
+  is_active            Boolean  @default(true)
+  created_at           DateTime @default(now())
+  updated_at           DateTime @updatedAt
 
-  tenant  Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
-  creator User?  @relation("CreatedPurchaseInvoices", fields: [created_by], references: [id])
+  tenant            Tenant            @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  purchase_invoices PurchaseInvoice[]
+  debit_notes       DebitNote[]
+  payments          SupplierPayment[]
+
+  @@unique([tenant_id, firm_name])
+  @@index([tenant_id])
+  @@index([is_active])
+  @@map("suppliers")
+}
+
+model PurchaseInvoice {
+  id               String    @id @default(uuid())
+  tenant_id        String
+  supplier_id      String?
+  supplier_name    String
+  supplier_gstin   String    @default("")
+  supplier_state   String    @default("")
+  invoice_no       String
+  invoice_date     DateTime
+  due_date         DateTime?
+  tax_type         TaxType   @default(CGST_SGST)
+  subtotal         Decimal   @default(0) @db.Decimal(12, 2)
+  discount_total   Decimal   @default(0) @db.Decimal(12, 2)
+  charges_total    Decimal   @default(0) @db.Decimal(12, 2)
+  cgst_amount      Decimal   @default(0) @db.Decimal(12, 2)
+  sgst_amount      Decimal   @default(0) @db.Decimal(12, 2)
+  igst_amount      Decimal   @default(0) @db.Decimal(12, 2)
+  round_off        Decimal   @default(0) @db.Decimal(10, 2)
+  grand_total      Decimal   @default(0) @db.Decimal(12, 2)
+  itc_eligible     Boolean   @default(true)
+  stock_synced     Boolean   @default(false)
+  source_file_type String?
+  source_file_name String?
+  raw_parsed_json  Json?
+  scan_url         String?
+  notes            String?
+  status           String    @default("POSTED")
+  created_by       String?
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  tenant      Tenant                @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  supplier    Supplier?             @relation(fields: [supplier_id], references: [id], onDelete: SetNull)
+  creator     User?                 @relation("CreatedPurchaseInvoices", fields: [created_by], references: [id])
+  items       PurchaseInvoiceItem[]
+  debit_notes DebitNote[]
+  payments    SupplierPayment[]
 
   @@index([tenant_id])
+  @@index([supplier_id])
   @@index([invoice_no])
   @@index([supplier_name])
+  @@index([invoice_date])
   @@map("purchase_invoices")
+}
+
+model PurchaseInvoiceItem {
+  id                  String   @id @default(uuid())
+  tenant_id           String
+  purchase_invoice_id String
+  variant_id          String?
+  product_name        String
+  item_style          String   @default("")
+  hsn_code            String   @default("")
+  color               String   @default("")
+  size_label          String   @default("")
+  packs               Int      @default(0)
+  pieces_per_pack     Int      @default(1)
+  qty_pcs             Int
+  rate                Decimal  @db.Decimal(10, 2)
+  discount_amount     Decimal  @default(0) @db.Decimal(12, 2)
+  taxable_amount      Decimal  @db.Decimal(12, 2)
+  gst_pct             Decimal  @db.Decimal(5, 2)
+  cgst_amount         Decimal  @default(0) @db.Decimal(12, 2)
+  sgst_amount         Decimal  @default(0) @db.Decimal(12, 2)
+  igst_amount         Decimal  @default(0) @db.Decimal(12, 2)
+  line_total          Decimal  @db.Decimal(12, 2)
+  created_at          DateTime @default(now())
+
+  tenant           Tenant          @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  purchase_invoice PurchaseInvoice @relation(fields: [purchase_invoice_id], references: [id], onDelete: Cascade)
+  variant          ProductVariant? @relation(fields: [variant_id], references: [id], onDelete: SetNull)
+  debit_note_items DebitNoteItem[]
+
+  @@index([tenant_id])
+  @@index([purchase_invoice_id])
+  @@index([variant_id])
+  @@map("purchase_invoice_items")
+}
+
+model DebitNote {
+  id                  String           @id @default(uuid())
+  tenant_id           String
+  debit_note_no       String
+  supplier_id         String
+  purchase_invoice_id String?
+  note_date           DateTime         @default(now())
+  reason              String           @default("PURCHASE_RETURN")
+  remarks             String?
+  tax_type            TaxType          @default(CGST_SGST)
+  taxable_amount      Decimal          @db.Decimal(12, 2)
+  cgst_amount         Decimal          @default(0) @db.Decimal(12, 2)
+  sgst_amount         Decimal          @default(0) @db.Decimal(12, 2)
+  igst_amount         Decimal          @default(0) @db.Decimal(12, 2)
+  total_amount        Decimal          @db.Decimal(12, 2)
+  deduct_stock        Boolean          @default(true)
+  status              CreditNoteStatus @default(ACTIVE)
+  created_by          String
+  cancelled_by        String?
+  cancelled_at        DateTime?
+  cancel_reason       String?
+  created_at          DateTime         @default(now())
+  updated_at          DateTime         @updatedAt
+
+  tenant           Tenant           @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  supplier         Supplier         @relation(fields: [supplier_id], references: [id])
+  purchase_invoice PurchaseInvoice? @relation(fields: [purchase_invoice_id], references: [id], onDelete: SetNull)
+  creator          User             @relation("CreatedDebitNotes", fields: [created_by], references: [id])
+  items            DebitNoteItem[]
+
+  @@unique([tenant_id, debit_note_no])
+  @@index([tenant_id])
+  @@index([supplier_id, note_date])
+  @@index([note_date])
+  @@map("debit_notes")
+}
+
+model DebitNoteItem {
+  id                       String   @id @default(uuid())
+  tenant_id                String
+  debit_note_id            String
+  purchase_invoice_item_id String?
+  variant_id               String?
+  product_name             String
+  hsn_code                 String   @default("")
+  color                    String   @default("")
+  size_label               String   @default("")
+  packs                    Int      @default(0)
+  qty_pcs                  Int      @default(0)
+  rate                     Decimal  @db.Decimal(10, 2)
+  taxable_amount           Decimal  @db.Decimal(12, 2)
+  gst_pct                  Decimal  @db.Decimal(5, 2)
+  cgst_amount              Decimal  @default(0) @db.Decimal(12, 2)
+  sgst_amount              Decimal  @default(0) @db.Decimal(12, 2)
+  igst_amount              Decimal  @default(0) @db.Decimal(12, 2)
+  line_total               Decimal  @db.Decimal(12, 2)
+
+  tenant                Tenant               @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  debit_note            DebitNote            @relation(fields: [debit_note_id], references: [id], onDelete: Cascade)
+  purchase_invoice_item PurchaseInvoiceItem? @relation(fields: [purchase_invoice_item_id], references: [id], onDelete: SetNull)
+  variant               ProductVariant?      @relation(fields: [variant_id], references: [id], onDelete: SetNull)
+
+  @@index([tenant_id])
+  @@index([debit_note_id])
+  @@index([variant_id])
+  @@map("debit_note_items")
+}
+
+model SupplierPayment {
+  id                  String   @id @default(uuid())
+  tenant_id           String
+  supplier_id         String
+  purchase_invoice_id String?
+  amount              Decimal  @db.Decimal(12, 2)
+  mode                String
+  reference           String?
+  notes               String?
+  paid_at             DateTime @default(now())
+  created_by          String
+  created_at          DateTime @default(now())
+
+  tenant           Tenant           @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  supplier         Supplier         @relation(fields: [supplier_id], references: [id])
+  purchase_invoice PurchaseInvoice? @relation(fields: [purchase_invoice_id], references: [id], onDelete: SetNull)
+  creator          User             @relation("RecordedSupplierPayments", fields: [created_by], references: [id])
+
+  @@index([tenant_id])
+  @@index([supplier_id, paid_at])
+  @@index([paid_at])
+  @@map("supplier_payments")
+}
+
+model ExpenseVoucher {
+  id             String   @id @default(uuid())
+  tenant_id      String
+  voucher_no     String
+  expense_date   DateTime
+  category       String
+  vendor_name    String?
+  vendor_gstin   String?
+  payment_mode   String
+  taxable_amount Decimal  @db.Decimal(12, 2)
+  gst_pct        Decimal  @default(0) @db.Decimal(5, 2)
+  cgst_amount    Decimal  @default(0) @db.Decimal(12, 2)
+  sgst_amount    Decimal  @default(0) @db.Decimal(12, 2)
+  igst_amount    Decimal  @default(0) @db.Decimal(12, 2)
+  total_amount   Decimal  @db.Decimal(12, 2)
+  itc_eligible   Boolean  @default(false)
+  notes          String?
+  created_by     String
+  created_at     DateTime @default(now())
+
+  tenant  Tenant @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  creator User   @relation("CreatedExpenses", fields: [created_by], references: [id])
+
+  @@unique([tenant_id, voucher_no])
+  @@index([tenant_id])
+  @@index([expense_date])
+  @@map("expense_vouchers")
 }
 
 model ActivityLog {

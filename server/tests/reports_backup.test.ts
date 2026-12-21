@@ -157,6 +157,13 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
     creditNoteFindMany: prisma.creditNote.findMany,
     creditNoteItemFindMany: prisma.creditNoteItem.findMany,
     rolePermissionFindMany: prisma.rolePermission.findMany,
+    supplierFindMany: prisma.supplier.findMany,
+    purchaseInvoiceFindMany: prisma.purchaseInvoice.findMany,
+    purchaseInvoiceItemFindMany: prisma.purchaseInvoiceItem.findMany,
+    debitNoteFindMany: prisma.debitNote.findMany,
+    debitNoteItemFindMany: prisma.debitNoteItem.findMany,
+    supplierPaymentFindMany: prisma.supplierPayment.findMany,
+    expenseVoucherFindMany: prisma.expenseVoucher.findMany,
   };
 
   const origBackupUrl = env.SUPABASE_BACKUP_DATABASE_URL;
@@ -243,6 +250,13 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
     (prisma.creditNote as unknown as Record<string, unknown>).findMany = async () => [];
     (prisma.creditNoteItem as unknown as Record<string, unknown>).findMany = async () => [];
     (prisma.rolePermission as unknown as Record<string, unknown>).findMany = async () => [];
+    (prisma.supplier as unknown as Record<string, unknown>).findMany = async () => [];
+    (prisma.purchaseInvoice as unknown as Record<string, unknown>).findMany = async () => [];
+    (prisma.purchaseInvoiceItem as unknown as Record<string, unknown>).findMany = async () => [];
+    (prisma.debitNote as unknown as Record<string, unknown>).findMany = async () => [];
+    (prisma.debitNoteItem as unknown as Record<string, unknown>).findMany = async () => [];
+    (prisma.supplierPayment as unknown as Record<string, unknown>).findMany = async () => [];
+    (prisma.expenseVoucher as unknown as Record<string, unknown>).findMany = async () => [];
 
     server = http.createServer(createApp());
     await new Promise<void>((resolve) => {
@@ -279,6 +293,13 @@ describe('Module 9: Database Backups (Local Export & Supabase Sync)', () => {
     prisma.creditNote.findMany = orig.creditNoteFindMany;
     prisma.creditNoteItem.findMany = orig.creditNoteItemFindMany;
     prisma.rolePermission.findMany = orig.rolePermissionFindMany;
+    prisma.supplier.findMany = orig.supplierFindMany;
+    prisma.purchaseInvoice.findMany = orig.purchaseInvoiceFindMany;
+    prisma.purchaseInvoiceItem.findMany = orig.purchaseInvoiceItemFindMany;
+    prisma.debitNote.findMany = orig.debitNoteFindMany;
+    prisma.debitNoteItem.findMany = orig.debitNoteItemFindMany;
+    prisma.supplierPayment.findMany = orig.supplierPaymentFindMany;
+    prisma.expenseVoucher.findMany = orig.expenseVoucherFindMany;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 

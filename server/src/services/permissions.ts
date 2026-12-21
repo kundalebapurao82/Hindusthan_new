@@ -25,6 +25,11 @@ export const PERMISSIONS = {
   'reports.sales': 'View and export sales reports',
   'reports.graphs': 'View graph reports',
   'accounting.export': 'Access Accounting & GST Reports and download accounting exports',
+  'purchases.view': 'View factory purchase bills, suppliers, debit notes and expenses',
+  'purchases.manage': 'Scan, create, edit and post factory purchase bills & supplier payments',
+  'suppliers.manage': 'Create and manage factory suppliers (Sundry Creditors)',
+  'debit_notes.manage': 'Create and cancel purchase return debit notes',
+  'expenses.manage': 'Record and manage business and GST expense vouchers',
   'credit_notes.view': 'View credit notes',
   'credit_notes.create': 'Create credit notes',
   'credit_notes.cancel': 'Cancel credit notes',
@@ -47,6 +52,7 @@ const WORKER_DEFAULTS: Permission[] = [
   'billing.finalize',
   'invoices.view',
   'invoices.delete_after_save_as',
+  'purchases.view',
   'reports.sales',
 ];
 

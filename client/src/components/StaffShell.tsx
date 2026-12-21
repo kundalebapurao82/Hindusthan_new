@@ -9,14 +9,16 @@ import { userHasAnyPermission, type Permission } from '../lib/permissions';
 
 export type SidebarGroup =
   | 'DAILY COUNTER'
+  | 'PURCHASES & EXPENSES'
   | 'STOCK & CATALOG'
-  | 'ACCOUNTS & CA'
+  | 'ACCOUNTS & REPORTS'
   | 'ANALYTICS & ADMIN';
 
 const SIDEBAR_GROUPS: readonly SidebarGroup[] = [
   'DAILY COUNTER',
+  'PURCHASES & EXPENSES',
   'STOCK & CATALOG',
-  'ACCOUNTS & CA',
+  'ACCOUNTS & REPORTS',
   'ANALYTICS & ADMIN',
 ];
 

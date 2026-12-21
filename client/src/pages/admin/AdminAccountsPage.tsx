@@ -62,7 +62,11 @@ interface PartyFormState {
   gstin: string;
   bill_address: string;
   ship_address: string;
+  city: string;
   state: string;
+  opening_balance: string;
+  opening_balance_type: 'DR' | 'CR';
+  credit_days: string;
   shop_id_opt: string;
   is_active: boolean;
 }
@@ -75,7 +79,11 @@ const EMPTY_PARTY_FORM: PartyFormState = {
   gstin: '',
   bill_address: '',
   ship_address: '',
+  city: '',
   state: 'Maharashtra',
+  opening_balance: '0',
+  opening_balance_type: 'DR',
+  credit_days: '30',
   shop_id_opt: '',
   is_active: true,
 };
@@ -162,7 +170,11 @@ export function AdminAccountsPage() {
         gstin: partyForm.gstin.trim().toUpperCase(),
         bill_address: partyForm.bill_address.trim(),
         ship_address: (sameAsBill ? partyForm.bill_address : partyForm.ship_address).trim(),
+        city: partyForm.city.trim(),
         state: partyForm.state.trim(),
+        opening_balance: Number(partyForm.opening_balance) || 0,
+        opening_balance_type: partyForm.opening_balance_type,
+        credit_days: Number(partyForm.credit_days) || 30,
         shop_id_opt: partyForm.shop_id_opt.trim(),
         is_active: partyForm.is_active,
       };
@@ -362,7 +374,11 @@ export function AdminAccountsPage() {
       gstin: p.gstin ?? '',
       bill_address: p.bill_address,
       ship_address: p.ship_address,
+      city: p.city ?? '',
       state: p.state,
+      opening_balance: String(p.opening_balance ?? 0),
+      opening_balance_type: p.opening_balance_type ?? 'DR',
+      credit_days: String(p.credit_days ?? 30),
       shop_id_opt: p.shop_id_opt ?? '',
       is_active: p.is_active,
     });
@@ -1072,6 +1088,65 @@ export function AdminAccountsPage() {
                     value={partyForm.email}
                     onChange={(e) => setPartyForm({ ...partyForm, email: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    City (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Kolhapur"
+                    value={partyForm.city}
+                    onChange={(e) => setPartyForm({ ...partyForm, city: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Opening Balance (₹)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={partyForm.opening_balance}
+                      onChange={(e) =>
+                        setPartyForm({ ...partyForm, opening_balance: e.target.value })
+                      }
+                      className="w-full px-2.5 py-2 border border-slate-300 rounded-lg tabular-nums"
+                    />
+                    <select
+                      aria-label="Opening Balance Type"
+                      value={partyForm.opening_balance_type}
+                      onChange={(e) =>
+                        setPartyForm({
+                          ...partyForm,
+                          opening_balance_type: e.target.value as 'DR' | 'CR',
+                        })
+                      }
+                      className="px-2 py-2 border border-slate-300 rounded-lg bg-white text-xs font-semibold"
+                    >
+                      <option value="DR">Dr</option>
+                      <option value="CR">Cr</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Credit Days
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    value={partyForm.credit_days}
+                    onChange={(e) => setPartyForm({ ...partyForm, credit_days: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg tabular-nums"
                   />
                 </div>
               </div>

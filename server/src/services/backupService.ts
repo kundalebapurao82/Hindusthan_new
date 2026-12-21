@@ -290,6 +290,13 @@ export async function generateLocalSnapshotExport(tenantId: string) {
     creditNotes,
     creditNoteItems,
     rolePermissions,
+    suppliers,
+    purchaseInvoices,
+    purchaseInvoiceItems,
+    debitNotes,
+    debitNoteItems,
+    supplierPayments,
+    expenseVouchers,
   ] = await Promise.all([
     prisma.shopSettings.findMany({ where: { tenant_id: tenantId } }),
     prisma.user.findMany({
@@ -325,6 +332,13 @@ export async function generateLocalSnapshotExport(tenantId: string) {
     prisma.creditNote.findMany({ where: { tenant_id: tenantId } }),
     prisma.creditNoteItem.findMany({ where: { tenant_id: tenantId } }),
     prisma.rolePermission.findMany({ where: { tenant_id: tenantId } }),
+    prisma.supplier.findMany({ where: { tenant_id: tenantId } }),
+    prisma.purchaseInvoice.findMany({ where: { tenant_id: tenantId } }),
+    prisma.purchaseInvoiceItem.findMany({ where: { tenant_id: tenantId } }),
+    prisma.debitNote.findMany({ where: { tenant_id: tenantId } }),
+    prisma.debitNoteItem.findMany({ where: { tenant_id: tenantId } }),
+    prisma.supplierPayment.findMany({ where: { tenant_id: tenantId } }),
+    prisma.expenseVoucher.findMany({ where: { tenant_id: tenantId } }),
   ]);
 
   const firmName = shopSettings[0]?.firm_name ?? 'My Wholesale Shop';
@@ -365,6 +379,13 @@ export async function generateLocalSnapshotExport(tenantId: string) {
       credit_notes: creditNotes,
       credit_note_items: creditNoteItems,
       role_permissions: rolePermissions,
+      suppliers,
+      purchase_invoices: purchaseInvoices,
+      purchase_invoice_items: purchaseInvoiceItems,
+      debit_notes: debitNotes,
+      debit_note_items: debitNoteItems,
+      supplier_payments: supplierPayments,
+      expense_vouchers: expenseVouchers,
     },
   };
 

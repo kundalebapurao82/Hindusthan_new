@@ -1,5 +1,6 @@
 import { Prisma, Role } from '@prisma/client';
 import { Router } from 'express';
+import multer from 'multer';
 import { prisma } from '../lib/prisma';
 import { emitAuditCreated } from '../lib/socketHub';
 import { requireAuth, requirePermission, requireProfileCompleted, requireRole, requireTenant } from '../middleware/auth';
@@ -13,6 +14,10 @@ import {
   ensureAccountingConfigColumn,
   readAccountingConfigSafe,
 } from '../services/accountingNormalizer';
+import {
+  generateCollectionReminderPdf,
+  reconcileGstr2bUpload,
+} from '../services/miracleReportsService';
 import { HttpError } from '../utils/httpError';
 import {
   REPORT_KEYS,
@@ -20,6 +25,11 @@ import {
   accountingFiltersSchema,
   type AccountingReportKey,
 } from '../validators/accountingSchemas';
+
+const gstr2bUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
 
 export const accountingRouter = Router();
 
@@ -33,17 +43,31 @@ function parseReportKey(raw: string): AccountingReportKey {
 }
 
 function parseFilters(query: Record<string, unknown>) {
+  const s = (k: string) =>
+    typeof query[k] === 'string' && String(query[k]).trim() ? String(query[k]).trim() : undefined;
   return accountingFiltersSchema.parse({
-    from: typeof query.from === 'string' ? query.from : undefined,
-    to: typeof query.to === 'string' ? query.to : undefined,
-    partyId: typeof query.partyId === 'string' && query.partyId.trim() ? query.partyId.trim() : undefined,
-    customerType: typeof query.customerType === 'string' ? query.customerType : undefined,
-    supplyType: typeof query.supplyType === 'string' ? query.supplyType : undefined,
-    gstRate: typeof query.gstRate === 'string' ? query.gstRate : undefined,
-    preset: typeof query.preset === 'string' && query.preset.trim() ? query.preset.trim() : undefined,
-    mode: typeof query.mode === 'string' ? query.mode : undefined,
-    partyScope: typeof query.partyScope === 'string' ? query.partyScope : undefined,
-    format: typeof query.format === 'string' ? query.format : undefined,
+    from: s('from'),
+    to: s('to'),
+    partyId: s('partyId'),
+    supplierId: s('supplierId'),
+    accountGroup: s('accountGroup'),
+    city: s('city'),
+    state: s('state'),
+    companyId: s('companyId'),
+    categoryId: s('categoryId'),
+    productId: s('productId'),
+    customerType: s('customerType'),
+    supplyType: s('supplyType'),
+    gstRate: s('gstRate'),
+    paymentMode: s('paymentMode'),
+    voucherType: s('voucherType'),
+    preset: s('preset'),
+    mode: s('mode'),
+    viewMode: s('viewMode'),
+    slowDays: query.slowDays,
+    search: s('search'),
+    partyScope: s('partyScope'),
+    format: s('format'),
     page: query.page,
     pageSize: query.pageSize,
   });
@@ -107,6 +131,45 @@ accountingRouter.get('/preview/:reportKey', async (req, res, next) => {
     const reportKey = parseReportKey(String(req.params.reportKey));
     const filters = parseFilters(req.query);
     res.json(await previewAccountingReport(req.tenantId!, reportKey, filters));
+  } catch (err) {
+    next(err);
+  }
+});
+
+accountingRouter.post(
+  '/gstr2b-reconcile',
+  gstr2bUpload.single('file'),
+  async (req, res, next) => {
+    try {
+      if (!req.file) throw new HttpError(400, 'Upload a GSTR-2B CSV, Excel, or JSON file');
+      const from = typeof req.body?.from === 'string' ? req.body.from : undefined;
+      const to = typeof req.body?.to === 'string' ? req.body.to : undefined;
+      res.json(
+        await reconcileGstr2bUpload(
+          req.tenantId!,
+          { buffer: req.file.buffer, originalname: req.file.originalname },
+          from,
+          to
+        )
+      );
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+accountingRouter.get('/export/collection-reminder', async (req, res, next) => {
+  try {
+    const partyId = typeof req.query.partyId === 'string' ? req.query.partyId.trim() : '';
+    if (!partyId) throw new HttpError(400, 'Select a Party to generate a collection reminder letter');
+    const to = typeof req.query.to === 'string' ? req.query.to.trim() : undefined;
+    const { buffer, filename } = await generateCollectionReminderPdf(req.tenantId!, partyId, to);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.send(buffer);
   } catch (err) {
     next(err);
   }

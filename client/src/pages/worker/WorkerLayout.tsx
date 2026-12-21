@@ -1,11 +1,15 @@
 import {
+  Building2,
   ClipboardCheck,
   FileMinus,
+  FileOutput,
   FileSpreadsheet,
   FileText,
   Home,
   LineChart as LineChartIcon,
+  PackagePlus,
   PlusSquare,
+  Receipt,
   TrendingUp,
 } from 'lucide-react';
 import { StaffShell, type SidebarNavItem } from '../../components/StaffShell';
@@ -43,10 +47,38 @@ const WORKER_NAV_ITEMS: readonly SidebarNavItem[] = [
     anyOf: ['credit_notes.view'],
   },
   {
+    to: '/worker/purchases',
+    label: 'Purchase Bills & Scanner',
+    icon: PackagePlus,
+    group: 'PURCHASES & EXPENSES',
+    anyOf: ['purchases.view', 'purchases.manage'],
+  },
+  {
+    to: '/worker/suppliers',
+    label: 'Suppliers (Factories)',
+    icon: Building2,
+    group: 'PURCHASES & EXPENSES',
+    anyOf: ['suppliers.manage', 'purchases.manage'],
+  },
+  {
+    to: '/worker/debit-notes',
+    label: 'Debit Notes',
+    icon: FileOutput,
+    group: 'PURCHASES & EXPENSES',
+    anyOf: ['debit_notes.manage', 'purchases.manage'],
+  },
+  {
+    to: '/worker/expenses',
+    label: 'Expenses',
+    icon: Receipt,
+    group: 'PURCHASES & EXPENSES',
+    anyOf: ['expenses.manage', 'purchases.manage'],
+  },
+  {
     to: '/worker/accounting',
-    label: 'Accounting & GST',
+    label: 'Accounting & GST (All Reports)',
     icon: FileSpreadsheet,
-    group: 'ACCOUNTS & CA',
+    group: 'ACCOUNTS & REPORTS',
     anyOf: ['accounting.export'],
   },
   {

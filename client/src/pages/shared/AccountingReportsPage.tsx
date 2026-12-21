@@ -3,21 +3,29 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Archive,
+  BookOpen,
   Boxes,
+  Calculator,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Download,
   Eye,
+  FileCheck2,
   FileSpreadsheet,
   FileText,
   Filter,
   IndianRupee,
   Landmark,
+  MessageCircle,
+  PackageMinus,
   ReceiptText,
   RotateCcw,
   Settings2,
   SlidersHorizontal,
+  TrendingUp,
+  Upload,
   Wallet,
   X,
 } from 'lucide-react';
@@ -26,13 +34,15 @@ import { CustomSelect } from '../../components/ui/CustomSelect';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { CardGridSkeleton, TableRowsSkeleton } from '../../components/ui/Skeleton';
 import { useBackClose } from '../../hooks/useBackClose';
-import { apiFetch } from '../../lib/api';
+import { ApiError, apiFetch } from '../../lib/api';
 import { isAdminLike } from '../../lib/constants';
 import { fetchAuthorizedDownload, triggerBlobDownload } from '../../lib/pdfDownload';
 import { useAuthStore } from '../../stores/authStore';
 
-type PeriodPreset = 'this_month' | 'last_month' | 'this_quarter' | 'fy' | 'custom';
+type PeriodPreset = 'today' | 'this_month' | 'last_month' | 'this_quarter' | 'fy' | 'custom';
 type SoftwarePreset = 'UNIVERSAL' | 'MIRACLE' | 'TALLY' | 'BUSY' | 'ZOHO';
+type HubTab = 'books' | 'registers' | 'outstanding' | 'stock' | 'gst' | 'final';
+
 type ReportKey =
   | 'sales-vouchers'
   | 'credit-notes'
@@ -40,7 +50,25 @@ type ReportKey =
   | 'party-master'
   | 'reconciliation'
   | 'closing-stock'
-  | 'gstr1-summary';
+  | 'gstr1-summary'
+  | 'party-ledger'
+  | 'day-book'
+  | 'cash-book'
+  | 'bank-book'
+  | 'purchase-register'
+  | 'debit-notes'
+  | 'supplier-payments'
+  | 'expense-register'
+  | 'outstanding-receivable'
+  | 'outstanding-payable'
+  | 'stock-ledger'
+  | 'slow-moving-stock'
+  | 'sales-purchase-margin'
+  | 'purchase-itc-register'
+  | 'gstr3b-net'
+  | 'trial-balance'
+  | 'trading-pl'
+  | 'balance-sheet';
 
 interface AccountingConfig {
   defaultSoftwarePreset: SoftwarePreset;
@@ -69,6 +97,11 @@ interface OverviewResponse {
   accountingConfig: AccountingConfig;
   availableGstRates: number[];
   parties: Array<{ id: string; label: string }>;
+  suppliers: Array<{ id: string; label: string }>;
+  companies: Array<{ id: string; label: string }>;
+  categories: Array<{ id: string; label: string }>;
+  cities: string[];
+  states: string[];
   kpis: {
     gross_sales: number;
     active_credit_notes: number;
@@ -76,12 +109,18 @@ interface OverviewResponse {
     net_gst_liability: number;
     payments_received: number;
     closing_stock_value: number;
+    total_purchases: number;
+    eligible_itc: number;
+    net_gst_payable: number;
+    total_expenses: number;
     invoice_count: number;
+    purchase_count: number;
     credit_note_count: number;
+    debit_note_count: number;
     cancelled_credit_note_count: number;
     payment_count: number;
   };
-  counts: Record<ReportKey, number>;
+  counts: Record<string, number>;
   warnings: ValidationWarning[];
 }
 
@@ -107,6 +146,24 @@ interface PreviewResponse {
   };
 }
 
+interface Gstr2bReconcileResult {
+  summary: {
+    matched: number;
+    value_mismatch: number;
+    missing_in_books: number;
+    missing_in_2b: number;
+  };
+  rows: Array<{
+    status: string;
+    supplier_gstin: string;
+    supplier_name: string;
+    invoice_no: string;
+    books_tax: number;
+    portal_tax: number;
+    diff: number;
+  }>;
+}
+
 const DEFAULT_CONFIG: AccountingConfig = {
   defaultSoftwarePreset: 'UNIVERSAL',
   partyAccountGroup: 'Sundry Debtors',
@@ -127,14 +184,14 @@ const SOFTWARE_OPTIONS: Array<{ value: SoftwarePreset; label: string }> = [
   { value: 'ZOHO', label: 'Zoho Books' },
 ];
 
-const GSTR_SHEET_PILLS = [
-  'B2B',
-  'B2CS',
-  'CDNR / CDNUR',
-  'HSN Summary',
-  'Table 13 Docs',
-  'GSTR-3B 3.1(a)',
-] as const;
+const TABS: Array<{ id: HubTab; label: string }> = [
+  { id: 'books', label: 'Account Books' },
+  { id: 'registers', label: 'Sales & Purchase Registers' },
+  { id: 'outstanding', label: 'Outstanding (Ageing)' },
+  { id: 'stock', label: 'Stock & Analysis' },
+  { id: 'gst', label: 'GST Returns & ITC' },
+  { id: 'final', label: 'Final Accounts' },
+];
 
 function getIstParts(date = new Date()) {
   const ist = new Date(date.getTime() + 5.5 * 60 * 60 * 1000);
@@ -153,15 +210,15 @@ function fyDates(fyStartYear: number): { from: string; to: string } {
   return { from: fmtYmd(fyStartYear, 3, 1), to: fmtYmd(fyStartYear + 1, 2, 31) };
 }
 
-function fyLabel(fyStartYear: number): string {
-  return `${fyStartYear}-${String(fyStartYear + 1).slice(-2)}`;
-}
-
 function presetDates(
   preset: Exclude<PeriodPreset, 'custom'>,
   fyStartYear: number
 ): { from: string; to: string } {
-  const { y, m } = getIstParts();
+  const { y, m, d } = getIstParts();
+  if (preset === 'today') {
+    const today = fmtYmd(y, m, d);
+    return { from: today, to: today };
+  }
   if (preset === 'this_month') {
     const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
     return { from: fmtYmd(y, m, 1), to: fmtYmd(y, m, lastDay) };
@@ -203,23 +260,39 @@ function formatPreviewCell(col: ColumnMeta, raw: string | number | undefined) {
 
 export function AccountingReportsPage() {
   const user = useAuthStore((s) => s.user);
-  const userRole = user?.role ?? 'WORKER';
-  const canEditConfig = isAdminLike(userRole);
+  const canEditConfig = isAdminLike(user?.role ?? 'WORKER');
   const queryClient = useQueryClient();
 
   const defaultFy = useMemo(() => currentFyStartYear(), []);
+  const [activeTab, setActiveTab] = useState<HubTab>('books');
   const [fyStartYear, setFyStartYear] = useState<number>(defaultFy);
   const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('this_month');
   const initialDates = useMemo(() => presetDates('this_month', defaultFy), [defaultFy]);
 
   const [fromDate, setFromDate] = useState<string>(initialDates.from);
   const [toDate, setToDate] = useState<string>(initialDates.to);
+  const [searchFilter, setSearchFilter] = useState<string>('');
   const [preset, setPreset] = useState<SoftwarePreset | ''>('');
+  const [accountGroup, setAccountGroup] = useState<'ALL' | 'DEBTORS' | 'CREDITORS'>('ALL');
   const [partyId, setPartyId] = useState<string>('');
+  const [supplierId, setSupplierId] = useState<string>('');
+  const [cityFilter, setCityFilter] = useState<string>('');
+  const [stateFilter, setStateFilter] = useState<string>('');
+  const [companyId, setCompanyId] = useState<string>('');
+  const [categoryId, setCategoryId] = useState<string>('');
   const [customerType, setCustomerType] = useState<'ALL' | 'B2B' | 'B2C'>('ALL');
   const [supplyType, setSupplyType] = useState<'ALL' | 'INTRA' | 'INTER'>('ALL');
   const [gstRate, setGstRate] = useState<string>('ALL');
-  const [salesMode, setSalesMode] = useState<'bill_wise' | 'item_wise'>('bill_wise');
+  const [paymentMode, setPaymentMode] = useState<string>('ALL');
+  const [voucherType, setVoucherType] = useState<string>('ALL');
+
+  const [salesViewMode, setSalesViewMode] = useState<
+    'bill_wise' | 'item_wise' | 'party_wise' | 'month_wise' | 'brand_wise'
+  >('bill_wise');
+  const [purchaseViewMode, setPurchaseViewMode] = useState<
+    'bill_wise' | 'item_wise' | 'party_wise' | 'month_wise'
+  >('bill_wise');
+  const [slowDays, setSlowDays] = useState<30 | 60 | 90>(30);
   const [partyScope, setPartyScope] = useState<'active_in_period' | 'all_active'>('active_in_period');
 
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
@@ -231,18 +304,17 @@ export function AccountingReportsPage() {
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
 
   const [previewReport, setPreviewReport] = useState<ReportKey | null>(null);
+  const [previewOverrideView, setPreviewOverrideView] = useState<string | undefined>(undefined);
   const [previewPage, setPreviewPage] = useState<number>(1);
+  const [previewSearch, setPreviewSearch] = useState<string>('');
+
+  const [gstr2bModalOpen, setGstr2bModalOpen] = useState(false);
+  const [gstr2bResult, setGstr2bResult] = useState<Gstr2bReconcileResult | null>(null);
+  const [gstr2bError, setGstr2bError] = useState<string | null>(null);
+
   useBackClose(previewReport !== null, () => setPreviewReport(null));
   useBackClose(configOpen, () => setConfigOpen(false));
-
-  useEffect(() => {
-    if (!configOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setConfigOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [configOpen]);
+  useBackClose(gstr2bModalOpen, () => setGstr2bModalOpen(false));
 
   const applyPreset = (p: Exclude<PeriodPreset, 'custom'>) => {
     setPeriodPreset(p);
@@ -251,37 +323,98 @@ export function AccountingReportsPage() {
     setToDate(d.to);
   };
 
-  const resetSecondaryFilters = () => {
+  const resetExtraFilters = () => {
     setFyStartYear(defaultFy);
+    setAccountGroup('ALL');
     setPartyId('');
+    setSupplierId('');
+    setCityFilter('');
+    setStateFilter('');
+    setCompanyId('');
+    setCategoryId('');
     setCustomerType('ALL');
     setSupplyType('ALL');
     setGstRate('ALL');
+    setPaymentMode('ALL');
+    setVoucherType('ALL');
   };
 
   const activeExtraFilterCount = useMemo(() => {
-    let count = 0;
-    if (fyStartYear !== defaultFy) count += 1;
-    if (partyId) count += 1;
-    if (customerType !== 'ALL') count += 1;
-    if (supplyType !== 'ALL') count += 1;
-    if (gstRate !== 'ALL') count += 1;
-    return count;
-  }, [fyStartYear, defaultFy, partyId, customerType, supplyType, gstRate]);
+    let c = 0;
+    if (fyStartYear !== defaultFy) c += 1;
+    if (accountGroup !== 'ALL') c += 1;
+    if (partyId) c += 1;
+    if (supplierId) c += 1;
+    if (cityFilter) c += 1;
+    if (stateFilter) c += 1;
+    if (companyId) c += 1;
+    if (categoryId) c += 1;
+    if (customerType !== 'ALL') c += 1;
+    if (supplyType !== 'ALL') c += 1;
+    if (gstRate !== 'ALL') c += 1;
+    if (paymentMode !== 'ALL') c += 1;
+    if (voucherType !== 'ALL') c += 1;
+    return c;
+  }, [
+    fyStartYear,
+    defaultFy,
+    accountGroup,
+    partyId,
+    supplierId,
+    cityFilter,
+    stateFilter,
+    companyId,
+    categoryId,
+    customerType,
+    supplyType,
+    gstRate,
+    paymentMode,
+    voucherType,
+  ]);
 
   const baseQueryParams = useMemo(() => {
     const sp = new URLSearchParams();
     if (fromDate) sp.set('from', fromDate);
     if (toDate) sp.set('to', toDate);
+    if (searchFilter.trim()) sp.set('search', searchFilter.trim());
+    if (accountGroup !== 'ALL') sp.set('accountGroup', accountGroup);
     if (partyId) sp.set('partyId', partyId);
+    if (supplierId) sp.set('supplierId', supplierId);
+    if (cityFilter) sp.set('city', cityFilter);
+    if (stateFilter) sp.set('state', stateFilter);
+    if (companyId) sp.set('companyId', companyId);
+    if (categoryId) sp.set('categoryId', categoryId);
     if (customerType !== 'ALL') sp.set('customerType', customerType);
     if (supplyType !== 'ALL') sp.set('supplyType', supplyType);
     if (gstRate !== 'ALL') sp.set('gstRate', gstRate);
+    if (paymentMode !== 'ALL') sp.set('paymentMode', paymentMode);
+    if (voucherType !== 'ALL') sp.set('voucherType', voucherType);
     if (preset) sp.set('preset', preset);
-    sp.set('mode', salesMode);
+    sp.set('mode', salesViewMode === 'item_wise' ? 'item_wise' : 'bill_wise');
+    sp.set('slowDays', String(slowDays));
     sp.set('partyScope', partyScope);
     return sp.toString();
-  }, [fromDate, toDate, partyId, customerType, supplyType, gstRate, preset, salesMode, partyScope]);
+  }, [
+    fromDate,
+    toDate,
+    searchFilter,
+    accountGroup,
+    partyId,
+    supplierId,
+    cityFilter,
+    stateFilter,
+    companyId,
+    categoryId,
+    customerType,
+    supplyType,
+    gstRate,
+    paymentMode,
+    voucherType,
+    preset,
+    salesViewMode,
+    slowDays,
+    partyScope,
+  ]);
 
   const overviewQuery = useQuery<OverviewResponse>({
     queryKey: ['accounting-overview', baseQueryParams],
@@ -292,17 +425,21 @@ export function AccountingReportsPage() {
   useEffect(() => {
     if (overviewQuery.data?.accountingConfig) {
       setConfigForm(overviewQuery.data.accountingConfig);
-      if (!preset) {
-        setPreset(overviewQuery.data.accountingConfig.defaultSoftwarePreset);
-      }
+      if (!preset) setPreset(overviewQuery.data.accountingConfig.defaultSoftwarePreset);
     }
   }, [overviewQuery.data?.accountingConfig]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const previewParams = useMemo(() => {
+    const sp = new URLSearchParams(baseQueryParams);
+    if (previewOverrideView) sp.set('viewMode', previewOverrideView);
+    return sp.toString();
+  }, [baseQueryParams, previewOverrideView]);
+
   const previewQuery = useQuery<PreviewResponse>({
-    queryKey: ['accounting-preview', previewReport, baseQueryParams, previewPage],
+    queryKey: ['accounting-preview', previewReport, previewParams, previewPage],
     queryFn: () =>
       apiFetch<PreviewResponse>(
-        `/api/accounting/preview/${previewReport}?${baseQueryParams}&page=${previewPage}&pageSize=50`
+        `/api/accounting/preview/${previewReport}?${previewParams}&page=${previewPage}&pageSize=50`
       ),
     enabled: previewReport !== null,
   });
@@ -316,12 +453,29 @@ export function AccountingReportsPage() {
     onSuccess: (res) => {
       setConfigForm(res.config);
       setPreset(res.config.defaultSoftwarePreset);
-      setConfigMsg('Ledger mapping saved successfully.');
+      setConfigMsg('Ledger mapping saved.');
       void queryClient.invalidateQueries({ queryKey: ['accounting-overview'] });
     },
-    onError: (err) => {
-      setConfigMsg(err instanceof Error ? err.message : 'Unable to save mapping');
+    onError: (err) => setConfigMsg(err instanceof Error ? err.message : 'Unable to save mapping'),
+  });
+
+  const gstr2bMutation = useMutation({
+    mutationFn: async (file: File) => {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('from', fromDate);
+      fd.append('to', toDate);
+      return apiFetch<Gstr2bReconcileResult>('/api/accounting/gstr2b-reconcile', {
+        method: 'POST',
+        body: fd,
+      });
     },
+    onSuccess: (res) => {
+      setGstr2bError(null);
+      setGstr2bResult(res);
+    },
+    onError: (err) =>
+      setGstr2bError(err instanceof ApiError ? err.message : 'Failed to reconcile GSTR-2B file'),
   });
 
   const triggerDownload = async (endpoint: string, fallbackName: string, key: string) => {
@@ -337,11 +491,13 @@ export function AccountingReportsPage() {
     }
   };
 
-  const handleExportReport = (reportKey: ReportKey, format: 'xlsx' | 'pdf') => {
-    const ext = format === 'pdf' ? 'pdf' : 'xlsx';
+  const handleExportReport = (reportKey: ReportKey, format: 'xlsx' | 'pdf', viewOverride?: string) => {
+    const sp = new URLSearchParams(baseQueryParams);
+    if (viewOverride) sp.set('viewMode', viewOverride);
+    sp.set('format', format);
     void triggerDownload(
-      `/api/accounting/export/${reportKey}?${baseQueryParams}&format=${format}`,
-      `${reportKey}.${ext}`,
+      `/api/accounting/export/${reportKey}?${sp.toString()}`,
+      `${reportKey}.${format}`,
       `${reportKey}:${format}`
     );
   };
@@ -351,191 +507,156 @@ export function AccountingReportsPage() {
     const safeFirm = rawFirm.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'Wholesale_Shop';
     void triggerDownload(
       `/api/accounting/export/complete-pack?${baseQueryParams}`,
-      `${safeFirm}_Accounting_Pack.zip`,
-      'complete-pack'
+      `${safeFirm}_Accounting_Pack_${fromDate}_to_${toDate}.zip`,
+      'complete-zip'
     );
   };
 
-  const openPreview = (reportKey: ReportKey) => {
-    setPreviewPage(1);
-    setPreviewReport(reportKey);
-  };
-
-  const fyOptions = useMemo(
-    () =>
-      [defaultFy, defaultFy - 1, defaultFy - 2].map((y) => ({
-        value: String(y),
-        label: `FY ${fyLabel(y)}`,
-      })),
-    [defaultFy]
-  );
-
-  const slabOptions = useMemo(() => {
-    const rates = new Set<number>([0, 5, 12, 18, ...(overviewQuery.data?.availableGstRates ?? [])]);
-    return [
-      { value: 'ALL', label: 'All GST Slabs' },
-      ...[...rates]
-        .sort((a, b) => a - b)
-        .map((r) => ({ value: String(r), label: `${r}% GST` })),
+  const handleWhatsAppLedgerShare = () => {
+    const kpis = overviewQuery.data?.kpis;
+    const selectedParty = overviewQuery.data?.parties.find((p) => p.id === partyId)?.label;
+    const selectedSup = overviewQuery.data?.suppliers.find((s) => s.id === supplierId)?.label;
+    const firm = user?.shop_settings?.firm_name || 'Wholesale Shop';
+    const lines = [
+      `*${firm} — Account Statement (${fromDate} to ${toDate})*`,
+      ...(selectedParty ? [`Party: ${selectedParty}`] : []),
+      ...(selectedSup ? [`Supplier: ${selectedSup}`] : []),
+      ...(kpis
+        ? [
+            `Net Sales: ${fmtInr(kpis.net_sales)}`,
+            `Receipts: ${fmtInr(kpis.payments_received)}`,
+            `Net Purchases: ${fmtInr(kpis.total_purchases)}`,
+          ]
+        : []),
+      `Please verify and reply if any discrepancy.`,
     ];
-  }, [overviewQuery.data?.availableGstRates]);
-
-  const partyOptions = useMemo(
-    () => [
-      { value: '', label: 'All Parties' },
-      ...(overviewQuery.data?.parties ?? []).map((p) => ({ value: p.id, label: p.label })),
-    ],
-    [overviewQuery.data?.parties]
-  );
-
-  const ov = overviewQuery.data;
-  const effectivePreset: SoftwarePreset = preset || ov?.preset || 'UNIVERSAL';
-  const warnings = ov?.warnings ?? [];
-
-  const renderCardActions = (
-    reportKey: ReportKey,
-    options: { allowPdf?: boolean } = {}
-  ) => {
-    const { allowPdf = true } = options;
-    const isXlsxBusy = downloadingKey === `${reportKey}:xlsx`;
-    const isPdfBusy = downloadingKey === `${reportKey}:pdf`;
-    return (
-      <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
-        <button
-          type="button"
-          onClick={() => openPreview(reportKey)}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors"
-        >
-          <Eye className="w-3.5 h-3.5" />
-          Preview
-        </button>
-        <button
-          type="button"
-          disabled={isXlsxBusy}
-          onClick={() => handleExportReport(reportKey, 'xlsx')}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E3A5F] hover:bg-[#162D4A] text-white px-3.5 py-2 text-xs font-semibold transition-colors disabled:bg-slate-200 disabled:text-slate-400"
-        >
-          <Download className="w-3.5 h-3.5" />
-          {isXlsxBusy ? 'Preparing...' : 'Excel'}
-        </button>
-        {allowPdf && (
-          <button
-            type="button"
-            disabled={isPdfBusy}
-            onClick={() => handleExportReport(reportKey, 'pdf')}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors disabled:bg-slate-200 disabled:text-slate-400"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            {isPdfBusy ? 'Preparing...' : 'PDF'}
-          </button>
-        )}
-      </div>
-    );
+    window.open(`https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`, '_blank', 'noopener,noreferrer');
   };
+
+  const openPreview = (reportKey: ReportKey, viewOverride?: string) => {
+    setPreviewReport(reportKey);
+    setPreviewOverrideView(viewOverride);
+    setPreviewPage(1);
+    setPreviewSearch('');
+  };
+
+  const overview = overviewQuery.data;
+  const kpis = overview?.kpis;
+  const warnings = overview?.warnings ?? [];
+
+  const filteredPreviewRows = useMemo(() => {
+    const rows = previewQuery.data?.rows ?? [];
+    const q = previewSearch.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((r) =>
+      Object.values(r).some((val) => String(val ?? '').toLowerCase().includes(q))
+    );
+  }, [previewQuery.data?.rows, previewSearch]);
+
+  const countOf = (k: ReportKey) => overview?.counts?.[k] ?? 0;
 
   return (
     <div className="space-y-5">
       <PageHeader
         icon={FileSpreadsheet}
         title="Accounting & GST Reports"
-        subtitle="Export clean Excel & PDF files ready for Miracle, Tally, BUSY, Zoho Books, or your CA"
+        subtitle="Complete Miracle-equivalent account books, registers, ageing, ITC, GSTR-1/3B & Final Accounts"
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {canEditConfig && (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfigMsg(null);
+                  setConfigOpen(true);
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              >
+                <Settings2 className="w-4 h-4 text-[#1E3A5F]" />
+                Ledger Mapping
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => {
-                setConfigMsg(null);
-                setConfigOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 transition-colors"
-            >
-              <Settings2 className="w-4 h-4 text-[#1E3A5F]" />
-              Ledger Mapping
-            </button>
-            <button
-              type="button"
-              disabled={downloadingKey === 'complete-pack'}
+              disabled={downloadingKey === 'complete-zip'}
               onClick={handleDownloadCompleteZip}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white px-4 py-2.5 text-xs sm:text-sm font-semibold shadow-xs transition-colors disabled:bg-slate-200 disabled:text-slate-400"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs sm:text-sm font-semibold shadow-xs transition-colors cursor-pointer"
             >
               <Archive className="w-4 h-4" />
-              {downloadingKey === 'complete-pack'
-                ? 'Preparing CA Pack...'
-                : 'Download Complete CA Pack (.zip)'}
+              {downloadingKey === 'complete-zip'
+                ? 'Building Year-End Pack...'
+                : 'Download Year-End Pack (.zip)'}
             </button>
-          </>
+          </div>
         }
       />
 
       {downloadMsg && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-2.5 text-xs text-red-700">
           {downloadMsg}
         </div>
       )}
 
-      {/* Compact 2-Layer Filter Bar */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs space-y-3.5">
+      {/* Miracle-Style Universal Filter Bar */}
+      <section className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { key: 'this_month', label: 'This Month' },
-                { key: 'last_month', label: 'Last Month' },
-                { key: 'this_quarter', label: 'This Quarter' },
-                { key: 'fy', label: `Full FY ${fyLabel(fyStartYear)}` },
-                { key: 'custom', label: 'Custom' },
+                ['today', 'Today'],
+                ['this_month', 'This Month'],
+                ['last_month', 'Last Month'],
+                ['this_quarter', 'This Quarter'],
+                ['fy', `Full FY`],
               ] as const
-            ).map((btn) => {
-              const active = periodPreset === btn.key;
-              return (
-                <button
-                  key={btn.key}
-                  type="button"
-                  onClick={() => {
-                    if (btn.key === 'custom') setPeriodPreset('custom');
-                    else applyPreset(btn.key);
-                  }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
-                    active
-                      ? 'bg-[#1E3A5F] text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70'
-                  }`}
-                >
-                  {btn.label}
-                </button>
-              );
-            })}
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => applyPreset(key)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                  periodPreset === key
+                    ? 'bg-[#1E3A5F] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setPeriodPreset('custom')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold ${
+                periodPreset === 'custom'
+                  ? 'bg-[#1E3A5F] text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Custom
+            </button>
           </div>
 
           <button
             type="button"
-            onClick={() => setMoreFiltersOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-              moreFiltersOpen || activeExtraFilterCount > 0
-                ? 'border-[#1E3A5F]/40 bg-indigo-50/70 text-[#1E3A5F]'
-                : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
-            }`}
+            onClick={() => setMoreFiltersOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#1E3A5F]" />
             More Filters
             {activeExtraFilterCount > 0 && (
-              <span className="inline-flex items-center justify-center h-4 min-w-[16px] px-1 rounded-full bg-[#1E3A5F] text-white text-[10px] font-bold">
+              <span className="px-1.5 py-0.2 rounded-full bg-[#C2410C] text-white text-[10px] font-bold">
                 {activeExtraFilterCount}
               </span>
             )}
-            {moreFiltersOpen ? (
-              <ChevronUp className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5" />
-            )}
+            {moreFiltersOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
         </div>
 
-        {/* Always-Visible Primary Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
-          <div className="lg:col-span-3">
+        {/* Always-Visible Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">From Date</label>
             <CustomDatePicker
-              label="From Date"
               value={fromDate}
               onChange={(v) => {
                 setPeriodPreset('custom');
@@ -543,9 +664,9 @@ export function AccountingReportsPage() {
               }}
             />
           </div>
-          <div className="lg:col-span-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">To Date</label>
             <CustomDatePicker
-              label="To Date"
               value={toDate}
               onChange={(v) => {
                 setPeriodPreset('custom');
@@ -553,336 +674,373 @@ export function AccountingReportsPage() {
               }}
             />
           </div>
-          <div className="lg:col-span-4 min-w-[210px]">
-            <CustomSelect
-              label="Accounting Software Format"
-              value={effectivePreset}
-              options={SOFTWARE_OPTIONS}
-              onChange={(v) => setPreset(v as SoftwarePreset)}
-            />
-          </div>
-          <div className="lg:col-span-2 flex items-center justify-end">
-            <div className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-500 flex items-center gap-1.5 h-[38px]">
-              <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span className="truncate font-medium">
-                {ov ? `${ov.period.fromDate} → ${ov.period.toDate}` : 'Loading period...'}
-              </span>
+          <div className="lg:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Quick Search (Party / Supplier / Bill No)
+            </label>
+            <div className="relative">
+              <Filter className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={searchFilter}
+                onChange={(e) => setSearchFilter(e.target.value)}
+                placeholder="Filter by retailer, mill name, or voucher number..."
+                className="w-full h-10 pl-8 pr-3 text-sm border border-slate-300 rounded-xl"
+              />
             </div>
           </div>
         </div>
 
-        {/* Collapsible Secondary Filters */}
+        {/* Collapsible Miracle More Filters */}
         {moreFiltersOpen && (
-          <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+          <div className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
             <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Account Group</label>
               <CustomSelect
-                label="Financial Year"
-                value={String(fyStartYear)}
-                options={fyOptions}
-                onChange={(v) => {
-                  const yr = Number(v);
-                  setFyStartYear(yr);
-                  if (periodPreset === 'fy') {
-                    const d = fyDates(yr);
-                    setFromDate(d.from);
-                    setToDate(d.to);
-                  }
-                }}
+                label="Account Group"
+                value={accountGroup}
+                onChange={(v) => setAccountGroup(v as typeof accountGroup)}
+                options={[
+                  { value: 'ALL', label: 'All Accounts' },
+                  { value: 'DEBTORS', label: 'Retailers (Sundry Debtors)' },
+                  { value: 'CREDITORS', label: 'Factories (Sundry Creditors)' },
+                ]}
               />
             </div>
             <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Retailer (Party)</label>
               <CustomSelect
-                label="Party (Customer)"
+                label="Party"
                 value={partyId}
-                options={partyOptions}
                 onChange={setPartyId}
+                searchable
+                options={[
+                  { value: '', label: 'All Retailers' },
+                  ...(overview?.parties ?? []).map((p) => ({ value: p.id, label: p.label })),
+                ]}
               />
             </div>
             <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Factory (Supplier)</label>
+              <CustomSelect
+                label="Supplier"
+                value={supplierId}
+                onChange={setSupplierId}
+                searchable
+                options={[
+                  { value: '', label: 'All Suppliers' },
+                  ...(overview?.suppliers ?? []).map((s) => ({ value: s.id, label: s.label })),
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Export Format</label>
+              <CustomSelect
+                label="Format"
+                value={preset || 'UNIVERSAL'}
+                onChange={(v) => setPreset(v as SoftwarePreset)}
+                options={SOFTWARE_OPTIONS}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">GST Type</label>
               <CustomSelect
                 label="GST Type"
                 value={customerType}
+                onChange={(v) => setCustomerType(v as 'ALL' | 'B2B' | 'B2C')}
                 options={[
                   { value: 'ALL', label: 'All (B2B + B2C)' },
                   { value: 'B2B', label: 'B2B (GSTIN)' },
                   { value: 'B2C', label: 'B2C (Unregistered)' },
                 ]}
-                onChange={(v) => setCustomerType(v as 'ALL' | 'B2B' | 'B2C')}
               />
             </div>
             <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Supply Type</label>
               <CustomSelect
                 label="Supply Type"
                 value={supplyType}
+                onChange={(v) => setSupplyType(v as 'ALL' | 'INTRA' | 'INTER')}
                 options={[
                   { value: 'ALL', label: 'All Supplies' },
                   { value: 'INTRA', label: 'Local (CGST+SGST)' },
                   { value: 'INTER', label: 'Interstate (IGST)' },
                 ]}
-                onChange={(v) => setSupplyType(v as 'ALL' | 'INTRA' | 'INTER')}
               />
             </div>
             <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">GST Slab</label>
               <CustomSelect
                 label="GST Slab"
                 value={gstRate}
-                options={slabOptions}
                 onChange={setGstRate}
+                options={[
+                  { value: 'ALL', label: 'All GST Slabs' },
+                  ...(overview?.availableGstRates ?? [5, 12, 18]).map((r) => ({
+                    value: String(r),
+                    label: `${r}% GST`,
+                  })),
+                ]}
               />
             </div>
             <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Payment Mode</label>
+              <CustomSelect
+                label="Payment Mode"
+                value={paymentMode}
+                onChange={setPaymentMode}
+                options={[
+                  { value: 'ALL', label: 'All Modes' },
+                  { value: 'CASH', label: 'Cash' },
+                  { value: 'UPI', label: 'UPI' },
+                  { value: 'NEFT', label: 'NEFT' },
+                  { value: 'RTGS', label: 'RTGS' },
+                  { value: 'CHEQUE', label: 'Cheque' },
+                  { value: 'BANK', label: 'Bank' },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Voucher Type (Day Book)</label>
+              <CustomSelect
+                label="Voucher Type"
+                value={voucherType}
+                onChange={setVoucherType}
+                options={[
+                  { value: 'ALL', label: 'All Vouchers' },
+                  { value: 'SALES', label: 'Sales' },
+                  { value: 'PURCHASE', label: 'Purchases' },
+                  { value: 'RECEIPT', label: 'Customer Receipts' },
+                  { value: 'SUPPLIER_PAYMENT', label: 'Supplier Payments' },
+                  { value: 'CREDIT_NOTE', label: 'Credit Notes' },
+                  { value: 'DEBIT_NOTE', label: 'Debit Notes' },
+                  { value: 'EXPENSE', label: 'Expenses' },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">City</label>
+              <CustomSelect
+                label="City"
+                value={cityFilter}
+                onChange={setCityFilter}
+                searchable
+                options={[
+                  { value: '', label: 'All Cities' },
+                  ...(overview?.cities ?? []).map((c) => ({ value: c, label: c })),
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">State</label>
+              <CustomSelect
+                label="State"
+                value={stateFilter}
+                onChange={setStateFilter}
+                searchable
+                options={[
+                  { value: '', label: 'All States' },
+                  ...(overview?.states ?? []).map((s) => ({ value: s, label: s })),
+                ]}
+              />
+            </div>
+            <div className="flex justify-end">
               <button
                 type="button"
-                onClick={resetSecondaryFilters}
-                className="w-full h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition-colors"
+                onClick={resetExtraFilters}
+                className="h-10 inline-flex items-center gap-1.5 px-4 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Reset
+                Reset Filters
               </button>
             </div>
           </div>
         )}
       </section>
 
-      {/* Semantic KPI Row */}
+      {/* Semantic KPI Summary Cards + GST Integrity Banner */}
       {overviewQuery.isLoading ? (
-        <CardGridSkeleton count={4} />
+        <CardGridSkeleton count={4} colsClass="grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" />
       ) : (
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="rounded-2xl border border-slate-200/80 border-l-[3px] border-l-emerald-500 bg-white p-4 shadow-xs flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500">Net Sales (Tax + Taxable)</p>
-              <p className="font-display text-xl font-bold text-slate-900 tabular-nums mt-1">
-                {fmtInr(ov?.kpis.net_sales ?? 0)}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums mt-1">
-                {ov?.kpis.invoice_count ?? 0} bills • {ov?.kpis.credit_note_count ?? 0} returns
-              </p>
-            </div>
-            <span className="h-9 w-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-emerald-50/70 border border-emerald-200 border-l-4 border-l-emerald-600 rounded-2xl p-4 shadow-xs">
+            <div className="flex items-center justify-between text-emerald-800 text-xs font-semibold uppercase">
+              <span>Net Sales (Excl. Returns)</span>
               <IndianRupee className="w-4 h-4" />
-            </span>
+            </div>
+            <p className="mt-1.5 text-2xl font-extrabold text-slate-900 tabular-nums">
+              {fmtInr(kpis?.net_sales ?? 0)}
+            </p>
+            <p className="text-[11px] text-slate-600 mt-1">
+              {kpis?.invoice_count ?? 0} bills • {kpis?.credit_note_count ?? 0} credit notes
+            </p>
           </div>
 
-          <div className="rounded-2xl border border-slate-200/80 border-l-[3px] border-l-[#1E3A5F] bg-white p-4 shadow-xs flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500">Net GST Liability</p>
-              <p className="font-display text-xl font-bold text-[#1E3A5F] tabular-nums mt-1">
-                {fmtInr(ov?.kpis.net_gst_liability ?? 0)}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums mt-1">
-                Gross {fmtInr(ov?.kpis.gross_sales ?? 0)}
-              </p>
-            </div>
-            <span className="h-9 w-9 rounded-xl bg-indigo-50 text-[#1E3A5F] flex items-center justify-center shrink-0">
+          <div className="bg-amber-50/70 border border-amber-200 border-l-4 border-l-amber-600 rounded-2xl p-4 shadow-xs">
+            <div className="flex items-center justify-between text-amber-800 text-xs font-semibold uppercase">
+              <span>Net Purchases (Less DN)</span>
               <ReceiptText className="w-4 h-4" />
-            </span>
+            </div>
+            <p className="mt-1.5 text-2xl font-extrabold text-slate-900 tabular-nums">
+              {fmtInr(kpis?.total_purchases ?? 0)}
+            </p>
+            <p className="text-[11px] text-slate-600 mt-1">
+              {kpis?.purchase_count ?? 0} factory bills • {kpis?.debit_note_count ?? 0} debit notes
+            </p>
           </div>
 
-          <div className="rounded-2xl border border-slate-200/80 border-l-[3px] border-l-teal-500 bg-white p-4 shadow-xs flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500">Payments Received</p>
-              <p className="font-display text-xl font-bold text-emerald-700 tabular-nums mt-1">
-                {fmtInr(ov?.kpis.payments_received ?? 0)}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums mt-1">
-                {ov?.kpis.payment_count ?? 0} receipt entries
-              </p>
+          <div className="bg-indigo-50/70 border border-indigo-200 border-l-4 border-l-[#1E3A5F] rounded-2xl p-4 shadow-xs">
+            <div className="flex items-center justify-between text-[#1E3A5F] text-xs font-semibold uppercase">
+              <span>Net GST Payable (Out - ITC)</span>
+              <Landmark className="w-4 h-4" />
             </div>
-            <span className="h-9 w-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-              <Wallet className="w-4 h-4" />
-            </span>
+            <p className="mt-1.5 text-2xl font-extrabold text-slate-900 tabular-nums">
+              {fmtInr(kpis?.net_gst_payable ?? 0)}
+            </p>
+            <p className="text-[11px] text-slate-600 mt-1">
+              Output {fmtInr(kpis?.net_gst_liability ?? 0)} − ITC {fmtInr(kpis?.eligible_itc ?? 0)}
+            </p>
           </div>
 
-          <div className="rounded-2xl border border-slate-200/80 border-l-[3px] border-l-violet-500 bg-white p-4 shadow-xs flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500">Closing Stock Value</p>
-              <p className="font-display text-xl font-bold text-slate-900 tabular-nums mt-1">
-                {fmtInr(ov?.kpis.closing_stock_value ?? 0)}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums mt-1">
-                {ov?.counts['closing-stock'] ?? 0} active SKUs
-              </p>
-            </div>
-            <span className="h-9 w-9 rounded-xl bg-violet-50 text-violet-700 flex items-center justify-center shrink-0">
+          <div className="bg-violet-50/70 border border-violet-200 border-l-4 border-l-violet-600 rounded-2xl p-4 shadow-xs">
+            <div className="flex items-center justify-between text-violet-800 text-xs font-semibold uppercase">
+              <span>Closing Stock Value</span>
               <Boxes className="w-4 h-4" />
-            </span>
+            </div>
+            <p className="mt-1.5 text-2xl font-extrabold text-slate-900 tabular-nums">
+              {fmtInr(kpis?.closing_stock_value ?? 0)}
+            </p>
+            <p className="text-[11px] text-slate-600 mt-1">
+              Receipts {fmtInr(kpis?.payments_received ?? 0)} • Exp {fmtInr(kpis?.total_expenses ?? 0)}
+            </p>
           </div>
         </section>
       )}
 
-      {/* Pre-Export Health Check Banner */}
-      {!overviewQuery.isLoading && (
-        <section>
-          {warnings.length === 0 ? (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex items-center gap-2.5 text-xs sm:text-sm font-medium text-emerald-800">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              All invoices verified — ready to send to your accountant.
-            </div>
-          ) : (
-            <div className="rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3">
+      {/* GST Integrity Banner */}
+      <div
+        className={`rounded-2xl border px-4 py-3 text-xs ${
+          warnings.length === 0
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : 'bg-amber-50 border-amber-200 text-amber-900'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-semibold">
+            {warnings.length === 0 ? (
+              <>
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>All sales, purchases, GSTINs &amp; HSN codes verified — ready for GST filing.</span>
+              </>
+            ) : (
+              <>
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>{warnings.length} GST / accounting check warning(s) detected in selected period</span>
+              </>
+            )}
+          </div>
+          {warnings.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setWarningsOpen((v) => !v)}
+              className="font-bold underline shrink-0"
+            >
+              {warningsOpen ? 'Hide' : 'Review'}
+            </button>
+          )}
+        </div>
+        {warningsOpen && warnings.length > 0 && (
+          <ul className="mt-2.5 space-y-1 border-t border-amber-200/80 pt-2">
+            {warnings.map((w, idx) => (
+              <li key={idx}>
+                <span className="font-mono font-bold mr-1.5">[{w.code}]</span>
+                {w.message}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {/* 6 Miracle Report Tabs */}
+      <div className="bg-white border border-slate-200/80 rounded-2xl p-2 shadow-xs flex flex-wrap gap-1.5">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setActiveTab(t.id)}
+            className={`px-3.5 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-colors ${
+              activeTab === t.id
+                ? 'bg-[#1E3A5F] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: ACCOUNT BOOKS */}
+      {activeTab === 'books' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <ReportCard
+            icon={BookOpen}
+            title="Party-Wise Ledger (Miracle Format)"
+            description="Retailers & Suppliers ledger with Opening, Dr/Cr entries, Running Balance & Closing."
+            count={countOf('party-ledger')}
+            onPreview={() => openPreview('party-ledger')}
+            onExcel={() => handleExportReport('party-ledger', 'xlsx')}
+            onPdf={() => handleExportReport('party-ledger', 'pdf')}
+            extra={
               <button
                 type="button"
-                onClick={() => setWarningsOpen((p) => !p)}
-                className="w-full flex items-center justify-between gap-2 text-left text-xs sm:text-sm font-semibold text-amber-900"
+                onClick={handleWhatsAppLedgerShare}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-xs font-semibold"
               >
-                <span className="flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  {warnings.length} GST / data check{warnings.length === 1 ? '' : 's'} to review before filing
-                </span>
-                {warningsOpen ? (
-                  <ChevronUp className="w-4 h-4 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-4 h-4 shrink-0" />
-                )}
+                <MessageCircle className="w-3.5 h-3.5" />
+                WhatsApp Summary
               </button>
-              {warningsOpen && (
-                <ul className="mt-2.5 pt-2.5 border-t border-amber-200/80 space-y-1.5 text-xs text-amber-900">
-                  {warnings.map((w, idx) => (
-                    <li key={`${w.code}-${w.entityId}-${idx}`} className="flex items-start gap-2">
-                      <span className="font-mono font-semibold text-amber-800 shrink-0">
-                        [{w.code}]
-                      </span>
-                      <span>
-                        <strong>{w.label}:</strong> {w.message}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Section A: Accounting Software Imports (3 Symmetric Cards) */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-base font-bold text-slate-900">
-            Section A: Accounting Software Imports
-          </h2>
-          <span className="text-xs text-slate-500">Format: {SOFTWARE_OPTIONS.find((s) => s.value === effectivePreset)?.label ?? effectivePreset}</span>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs flex flex-col justify-between h-full">
-            <div className="space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                    Sales Register / Vouchers
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Import finalized GST sales bills with multi-slab tax split and dispatch details.
-                  </p>
-                </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700 tabular-nums shrink-0">
-                  {ov?.counts['sales-vouchers'] ?? 0} rows
-                </span>
-              </div>
-
-              <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setSalesMode('bill_wise')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors ${
-                    salesMode === 'bill_wise'
-                      ? 'bg-white text-[#1E3A5F] shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Bill / GST Slab-Wise
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSalesMode('item_wise')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors ${
-                    salesMode === 'item_wise'
-                      ? 'bg-white text-[#1E3A5F] shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Item-Wise
-                </button>
-              </div>
-            </div>
-
-            {renderCardActions('sales-vouchers')}
-          </div>
-
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs flex flex-col justify-between h-full">
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                    Credit Notes / Sales Returns
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Active sales return vouchers linked to original bills for Miracle &amp; Tally import.
-                  </p>
-                </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700 tabular-nums shrink-0">
-                  {ov?.counts['credit-notes'] ?? 0} rows
-                </span>
-              </div>
-            </div>
-
-            {renderCardActions('credit-notes')}
-          </div>
-
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs flex flex-col justify-between h-full">
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                    Payment Receipts Register
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Cash, UPI, NEFT, and Cheque receipts mapped cleanly to your Cash / Bank ledgers.
-                  </p>
-                </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700 tabular-nums shrink-0">
-                  {ov?.counts['receipt-vouchers'] ?? 0} rows
-                </span>
-              </div>
-            </div>
-
-            {renderCardActions('receipt-vouchers')}
-          </div>
-        </div>
-      </section>
-
-      {/* Section B: Party Ledgers & Year-End Closing (3 Symmetric Cards) */}
-      <section className="space-y-3">
-        <h2 className="font-display text-base font-bold text-slate-900">
-          Section B: Party Ledgers &amp; Year-End Closing
-        </h2>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs flex flex-col justify-between h-full">
-            <div className="space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                    Party (Retailer) Master
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Sundry Debtors master list with billing addresses, state codes, and GSTINs.
-                  </p>
-                </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700 tabular-nums shrink-0">
-                  {ov?.counts['party-master'] ?? 0} parties
-                </span>
-              </div>
-
-              <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
+            }
+          />
+          <ReportCard
+            icon={FileText}
+            title="Day Book (All Vouchers)"
+            description="Chronological register of Sales, Purchases, Receipts, Payments, CN, DN & Expenses."
+            count={countOf('day-book')}
+            onPreview={() => openPreview('day-book')}
+            onExcel={() => handleExportReport('day-book', 'xlsx')}
+            onPdf={() => handleExportReport('day-book', 'pdf')}
+          />
+          <ReportCard
+            icon={Wallet}
+            title="Cash Book"
+            description="Opening Cash-in-Hand, Cash Receipts (Dr), Cash Payments/Expenses (Cr) & Closing."
+            count={countOf('cash-book')}
+            onPreview={() => openPreview('cash-book')}
+            onExcel={() => handleExportReport('cash-book', 'xlsx')}
+            onPdf={() => handleExportReport('cash-book', 'pdf')}
+          />
+          <ReportCard
+            icon={Landmark}
+            title="Bank & UPI Book"
+            description="Opening Bank balance, UPI/NEFT/RTGS/Cheque inflows, supplier transfers & expenses."
+            count={countOf('bank-book')}
+            onPreview={() => openPreview('bank-book')}
+            onExcel={() => handleExportReport('bank-book', 'xlsx')}
+            onPdf={() => handleExportReport('bank-book', 'pdf')}
+          />
+          <ReportCard
+            icon={FileSpreadsheet}
+            title="Party Master (Debtors Export)"
+            description="Clean retailer master with GSTIN, Billing/Shipping Address & State Codes."
+            count={countOf('party-master')}
+            onPreview={() => openPreview('party-master')}
+            onExcel={() => handleExportReport('party-master', 'xlsx')}
+            extra={
+              <div className="flex gap-1 text-[11px]">
                 <button
                   type="button"
                   onClick={() => setPartyScope('active_in_period')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors ${
-                    partyScope === 'active_in_period'
-                      ? 'bg-white text-[#1E3A5F] shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                  className={`px-2 py-0.5 rounded-full font-semibold ${
+                    partyScope === 'active_in_period' ? 'bg-[#1E3A5F] text-white' : 'bg-slate-100 text-slate-600'
                   }`}
                 >
                   Active in Period
@@ -890,469 +1048,451 @@ export function AccountingReportsPage() {
                 <button
                   type="button"
                   onClick={() => setPartyScope('all_active')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors ${
-                    partyScope === 'all_active'
-                      ? 'bg-white text-[#1E3A5F] shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                  className={`px-2 py-0.5 rounded-full font-semibold ${
+                    partyScope === 'all_active' ? 'bg-[#1E3A5F] text-white' : 'bg-slate-100 text-slate-600'
                   }`}
                 >
                   All Active
                 </button>
               </div>
-            </div>
-
-            {renderCardActions('party-master', { allowPdf: false })}
-          </div>
-
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs flex flex-col justify-between h-full">
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                    Party Ledger &amp; Outstanding Ageing
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    3-sheet workbook: All Parties Summary, chronological Statement, and 30/60/90+ Ageing.
-                  </p>
-                </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700 tabular-nums shrink-0">
-                  {ov?.counts.reconciliation ?? 0} parties
-                </span>
-              </div>
-            </div>
-
-            {renderCardActions('reconciliation')}
-          </div>
-
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs flex flex-col justify-between h-full">
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                    Closing Stock Valuation
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Year-end garment inventory valuation at wholesale rate and MRP by SKU &amp; HSN.
-                  </p>
-                </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700 tabular-nums shrink-0">
-                  {ov?.counts['closing-stock'] ?? 0} SKUs
-                </span>
-              </div>
-            </div>
-
-            {renderCardActions('closing-stock')}
-          </div>
-        </div>
-      </section>
-
-      {/* Section C: Full-Width Featured GSTR-1 & GSTR-3B Banner Card */}
-      <section className="space-y-3">
-        <h2 className="font-display text-base font-bold text-slate-900">
-          Section C: GST Return Filing (GSTR-1 &amp; GSTR-3B)
-        </h2>
-
-        <div className="rounded-2xl border border-indigo-200/90 bg-white p-5 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-5">
-          <div className="space-y-2.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="h-9 w-9 rounded-xl bg-indigo-50 text-[#1E3A5F] flex items-center justify-center shrink-0">
-                <Landmark className="w-4 h-4" />
-              </span>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-display text-base font-bold text-slate-900">
-                    Complete GSTR-1 &amp; GSTR-3B Filing Workbook
-                  </h3>
-                  <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-bold text-[#1E3A5F] tabular-nums">
-                    {ov?.counts['gstr1-summary'] ?? 0} documents
-                  </span>
-                </div>
-                <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-                  GST Portal &amp; CA-ready multi-sheet workbook reconciled to the exact paisa.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 pl-0 sm:pl-11">
-              {GSTR_SHEET_PILLS.map((pill) => (
-                <span
-                  key={pill}
-                  className="inline-flex items-center rounded-lg bg-slate-100 border border-slate-200/80 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700"
-                >
-                  {pill}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => openPreview('gstr1-summary')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              Preview
-            </button>
-            <button
-              type="button"
-              disabled={downloadingKey === 'gstr1-summary:xlsx'}
-              onClick={() => handleExportReport('gstr1-summary', 'xlsx')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E3A5F] hover:bg-[#162D4A] text-white px-4 py-2.5 text-xs font-semibold transition-colors disabled:bg-slate-200 disabled:text-slate-400"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {downloadingKey === 'gstr1-summary:xlsx' ? 'Preparing...' : 'Excel (.xlsx)'}
-            </button>
-            <button
-              type="button"
-              disabled={downloadingKey === 'gstr1-summary:pdf'}
-              onClick={() => handleExportReport('gstr1-summary', 'pdf')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors disabled:bg-slate-200 disabled:text-slate-400"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              {downloadingKey === 'gstr1-summary:pdf' ? 'Preparing...' : 'PDF Summary'}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* Slide-Over Ledger Mapping Drawer */}
-      {configOpen && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-xs"
-          onClick={() => setConfigOpen(false)}
-        >
-          <div
-            className="w-full max-w-lg bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900">
-                  Ledger Mapping &amp; Software Defaults
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Match ledger names with Miracle, TallyPrime, BUSY, or Zoho Books. Use{' '}
-                  <code className="font-mono text-[#1E3A5F]">{'{rate}'}</code> for GST rate slabs.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setConfigOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                aria-label="Close ledger mapping"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {configMsg && (
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-medium text-[#1E3A5F]">
-                  {configMsg}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
-                <div>
-                  <CustomSelect
-                    label="Default Software Format"
-                    value={configForm.defaultSoftwarePreset}
-                    options={SOFTWARE_OPTIONS}
-                    disabled={!canEditConfig}
-                    onChange={(v) =>
-                      setConfigForm((f) => ({ ...f, defaultSoftwarePreset: v as SoftwarePreset }))
-                    }
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Party Account Group
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEditConfig}
-                    value={configForm.partyAccountGroup}
-                    onChange={(e) =>
-                      setConfigForm((f) => ({ ...f, partyAccountGroup: e.target.value }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F] disabled:bg-slate-100"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Local Sales Ledger Template
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEditConfig}
-                    value={configForm.salesLedgerLocalTemplate}
-                    onChange={(e) =>
-                      setConfigForm((f) => ({ ...f, salesLedgerLocalTemplate: e.target.value }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F] disabled:bg-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Interstate IGST Ledger Template
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEditConfig}
-                    value={configForm.salesLedgerIgstTemplate}
-                    onChange={(e) =>
-                      setConfigForm((f) => ({ ...f, salesLedgerIgstTemplate: e.target.value }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F] disabled:bg-slate-100"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Sales Return Ledger
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEditConfig}
-                    value={configForm.salesReturnLedger}
-                    onChange={(e) =>
-                      setConfigForm((f) => ({ ...f, salesReturnLedger: e.target.value }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F] disabled:bg-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Charges Ledger
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEditConfig}
-                    value={configForm.chargesLedger}
-                    onChange={(e) =>
-                      setConfigForm((f) => ({ ...f, chargesLedger: e.target.value }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F] disabled:bg-slate-100"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Round Off Ledger
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEditConfig}
-                    value={configForm.roundOffLedger}
-                    onChange={(e) =>
-                      setConfigForm((f) => ({ ...f, roundOffLedger: e.target.value }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F] disabled:bg-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Cash Ledger
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEditConfig}
-                    value={configForm.cashLedger}
-                    onChange={(e) =>
-                      setConfigForm((f) => ({ ...f, cashLedger: e.target.value }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F] disabled:bg-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Bank / UPI Ledger
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEditConfig}
-                    value={configForm.bankLedger}
-                    onChange={(e) =>
-                      setConfigForm((f) => ({ ...f, bankLedger: e.target.value }))
-                    }
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F] disabled:bg-slate-100"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="px-5 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
-              {!canEditConfig ? (
-                <span className="text-xs text-slate-500">
-                  Only the Shop Admin can modify ledger names.
-                </span>
-              ) : (
-                <span className="text-xs text-slate-500">Applies immediately to all exports</span>
-              )}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfigOpen(false)}
-                  className="h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
-                >
-                  Close
-                </button>
-                {canEditConfig && (
-                  <button
-                    type="button"
-                    disabled={saveConfigMutation.isPending}
-                    onClick={() => saveConfigMutation.mutate(configForm)}
-                    className="h-10 px-4 rounded-xl bg-[#1E3A5F] hover:bg-[#162D4A] text-white text-xs font-semibold transition-colors disabled:bg-slate-200 disabled:text-slate-400"
-                  >
-                    {saveConfigMutation.isPending ? 'Saving...' : 'Save Mapping'}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
+            }
+          />
+          <ReportCard
+            icon={FileCheck2}
+            title="Party Reconciliation (3-Sheet)"
+            description="All Parties Summary + Ledger Statement + 0/30/60/90+ Ageing in one workbook."
+            count={countOf('reconciliation')}
+            onPreview={() => openPreview('reconciliation')}
+            onExcel={() => handleExportReport('reconciliation', 'xlsx')}
+            onPdf={() => handleExportReport('reconciliation', 'pdf')}
+          />
         </div>
       )}
 
-      {/* Preview Table Modal */}
+      {/* TAB 2: SALES & PURCHASE REGISTERS */}
+      {activeTab === 'registers' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <ReportCard
+            icon={TrendingUp}
+            title="Sales Register"
+            description="Flexible views: Bill/Slab-Wise, Item-Wise, Party-Wise, Month-Wise & Brand-Wise."
+            count={countOf('sales-vouchers')}
+            onPreview={() => openPreview('sales-vouchers', salesViewMode)}
+            onExcel={() => handleExportReport('sales-vouchers', 'xlsx', salesViewMode)}
+            onPdf={() => handleExportReport('sales-vouchers', 'pdf', salesViewMode)}
+            extra={
+              <div className="flex flex-wrap gap-1 text-[11px]">
+                {(
+                  [
+                    ['bill_wise', 'Bill/Slab'],
+                    ['item_wise', 'Item-Wise'],
+                    ['party_wise', 'Party-Wise'],
+                    ['month_wise', 'Month'],
+                    ['brand_wise', 'Brand'],
+                  ] as const
+                ).map(([m, lbl]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setSalesViewMode(m)}
+                    className={`px-2 py-0.5 rounded-full font-semibold ${
+                      salesViewMode === m ? 'bg-[#1E3A5F] text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            }
+          />
+          <ReportCard
+            icon={ReceiptText}
+            title="Purchase Register"
+            description="Factory bills with Taxable, CGST/SGST/IGST & ITC eligibility across 4 summary views."
+            count={countOf('purchase-register')}
+            onPreview={() => openPreview('purchase-register', purchaseViewMode)}
+            onExcel={() => handleExportReport('purchase-register', 'xlsx', purchaseViewMode)}
+            onPdf={() => handleExportReport('purchase-register', 'pdf', purchaseViewMode)}
+            extra={
+              <div className="flex flex-wrap gap-1 text-[11px]">
+                {(
+                  [
+                    ['bill_wise', 'Bill-Wise'],
+                    ['item_wise', 'Item-Wise'],
+                    ['party_wise', 'Supplier'],
+                    ['month_wise', 'Month'],
+                  ] as const
+                ).map(([m, lbl]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setPurchaseViewMode(m)}
+                    className={`px-2 py-0.5 rounded-full font-semibold ${
+                      purchaseViewMode === m ? 'bg-[#1E3A5F] text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            }
+          />
+          <ReportCard
+            icon={FileText}
+            title="Credit Notes (Sales Returns)"
+            description="Active sales return notes reducing taxable sales & output GST liability."
+            count={countOf('credit-notes')}
+            onPreview={() => openPreview('credit-notes')}
+            onExcel={() => handleExportReport('credit-notes', 'xlsx')}
+            onPdf={() => handleExportReport('credit-notes', 'pdf')}
+          />
+          <ReportCard
+            icon={FileText}
+            title="Debit Notes (Purchase Returns)"
+            description="Goods returned to mills/factories reducing supplier payable & Input ITC."
+            count={countOf('debit-notes')}
+            onPreview={() => openPreview('debit-notes')}
+            onExcel={() => handleExportReport('debit-notes', 'xlsx')}
+            onPdf={() => handleExportReport('debit-notes', 'pdf')}
+          />
+          <ReportCard
+            icon={IndianRupee}
+            title="Customer Payment Receipts"
+            description="All Cash, UPI, NEFT, RTGS & Cheque collections received from retailers."
+            count={countOf('receipt-vouchers')}
+            onPreview={() => openPreview('receipt-vouchers')}
+            onExcel={() => handleExportReport('receipt-vouchers', 'xlsx')}
+            onPdf={() => handleExportReport('receipt-vouchers', 'pdf')}
+          />
+          <ReportCard
+            icon={IndianRupee}
+            title="Supplier Payments Register"
+            description="Payments made to factories/mills mapped against purchase invoices or on-account."
+            count={countOf('supplier-payments')}
+            onPreview={() => openPreview('supplier-payments')}
+            onExcel={() => handleExportReport('supplier-payments', 'xlsx')}
+            onPdf={() => handleExportReport('supplier-payments', 'pdf')}
+          />
+          <ReportCard
+            icon={Wallet}
+            title="Business & GST Expenses"
+            description="Freight, rent, salary, electricity, packing & office expense register."
+            count={countOf('expense-register')}
+            onPreview={() => openPreview('expense-register')}
+            onExcel={() => handleExportReport('expense-register', 'xlsx')}
+            onPdf={() => handleExportReport('expense-register', 'pdf')}
+          />
+        </div>
+      )}
+
+      {/* TAB 3: OUTSTANDING (RECEIVABLE & PAYABLE) */}
+      {activeTab === 'outstanding' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <ReportCard
+            icon={Clock}
+            title="Bill-to-Bill Receivable & Ageing (Retailers)"
+            description="Unpaid sales bills with Bill Amt, Paid, Balance Due, Due Days & 0-30/31-60/61-90/90+ ageing."
+            count={countOf('outstanding-receivable')}
+            onPreview={() => openPreview('outstanding-receivable')}
+            onExcel={() => handleExportReport('outstanding-receivable', 'xlsx')}
+            onPdf={() => handleExportReport('outstanding-receivable', 'pdf')}
+            extra={
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!partyId}
+                  onClick={() => {
+                    if (!partyId) return;
+                    void triggerDownload(
+                      `/api/accounting/export/collection-reminder?partyId=${encodeURIComponent(partyId)}&to=${encodeURIComponent(toDate)}`,
+                      `Payment_Reminder_${toDate}.pdf`,
+                      'reminder-pdf'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C2410C] hover:bg-[#9A3412] disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {partyId ? 'Print Payment Reminder PDF' : 'Select Retailer in More Filters for Reminder PDF'}
+                </button>
+              </div>
+            }
+          />
+          <ReportCard
+            icon={Clock}
+            title="Bill-to-Bill Payable & Ageing (Factories)"
+            description="Unpaid factory purchase bills owed to mills/suppliers with due dates & ageing buckets."
+            count={countOf('outstanding-payable')}
+            onPreview={() => openPreview('outstanding-payable')}
+            onExcel={() => handleExportReport('outstanding-payable', 'xlsx')}
+            onPdf={() => handleExportReport('outstanding-payable', 'pdf')}
+          />
+        </div>
+      )}
+
+      {/* TAB 4: STOCK & ANALYSIS REPORTS */}
+      {activeTab === 'stock' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <ReportCard
+            icon={Boxes}
+            title="Item-Wise Stock Ledger (Inward vs Outward)"
+            description="Opening + Purchases In + Sales Returns In − Sales Out − Purchase Returns = Closing Stock."
+            count={countOf('stock-ledger')}
+            onPreview={() => openPreview('stock-ledger')}
+            onExcel={() => handleExportReport('stock-ledger', 'xlsx')}
+            onPdf={() => handleExportReport('stock-ledger', 'pdf')}
+          />
+          <ReportCard
+            icon={Boxes}
+            title="Closing Stock Valuation"
+            description="Brand, Category, Color, Size & HSN-wise valuation at Wholesale Rate & MRP."
+            count={countOf('closing-stock')}
+            onPreview={() => openPreview('closing-stock')}
+            onExcel={() => handleExportReport('closing-stock', 'xlsx')}
+            onPdf={() => handleExportReport('closing-stock', 'pdf')}
+          />
+          <ReportCard
+            icon={PackageMinus}
+            title="Non-Moving / Slow-Moving Stock"
+            description="Garment SKUs in stock with zero sales in the last 30 / 60 / 90 days."
+            count={countOf('slow-moving-stock')}
+            onPreview={() => openPreview('slow-moving-stock')}
+            onExcel={() => handleExportReport('slow-moving-stock', 'xlsx')}
+            onPdf={() => handleExportReport('slow-moving-stock', 'pdf')}
+            extra={
+              <div className="flex gap-1 text-[11px]">
+                {([30, 60, 90] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setSlowDays(d)}
+                    className={`px-2 py-0.5 rounded-full font-semibold ${
+                      slowDays === d ? 'bg-[#1E3A5F] text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {d} Days
+                  </button>
+                ))}
+              </div>
+            }
+          />
+          <ReportCard
+            icon={TrendingUp}
+            title="Sales vs Purchase & Gross Margin"
+            description="Month-wise Net Sales vs Net Purchases comparison with Gross Margin ₹ & %."
+            count={countOf('sales-purchase-margin')}
+            onPreview={() => openPreview('sales-purchase-margin')}
+            onExcel={() => handleExportReport('sales-purchase-margin', 'xlsx')}
+            onPdf={() => handleExportReport('sales-purchase-margin', 'pdf')}
+          />
+        </div>
+      )}
+
+      {/* TAB 5: GST RETURNS & ITC */}
+      {activeTab === 'gst' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <ReportCard
+            icon={FileCheck2}
+            title="GSTR-1 Complete Workbook"
+            description="Official portal sheets: B2B, B2CS, CDNR, CDNUR, HSN B2B/B2C, Docs Issued & 3.1(a)."
+            count={countOf('gstr1-summary')}
+            onPreview={() => openPreview('gstr1-summary')}
+            onExcel={() => handleExportReport('gstr1-summary', 'xlsx')}
+            onPdf={() => handleExportReport('gstr1-summary', 'pdf')}
+          />
+          <ReportCard
+            icon={Upload}
+            title="Purchase ITC & GSTR-2B Match"
+            description="All ITC-eligible purchase bills & GST expenses + reconcile against GSTR-2B CSV/Excel."
+            count={countOf('purchase-itc-register')}
+            onPreview={() => openPreview('purchase-itc-register')}
+            onExcel={() => handleExportReport('purchase-itc-register', 'xlsx')}
+            onPdf={() => handleExportReport('purchase-itc-register', 'pdf')}
+            extra={
+              <button
+                type="button"
+                onClick={() => {
+                  setGstr2bError(null);
+                  setGstr2bModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 text-[#1E3A5F] border border-indigo-200 hover:bg-indigo-100 text-xs font-semibold"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Match GSTR-2B File
+              </button>
+            }
+          />
+          <ReportCard
+            icon={Calculator}
+            title="Complete GSTR-3B & Net Tax Payable"
+            description="Table 3.1(a) Output GST − Table 4(A) Input ITC = Net GST Cash Payable / Carryforward."
+            count={countOf('gstr3b-net')}
+            onPreview={() => openPreview('gstr3b-net')}
+            onExcel={() => handleExportReport('gstr3b-net', 'xlsx')}
+            onPdf={() => handleExportReport('gstr3b-net', 'pdf')}
+          />
+        </div>
+      )}
+
+      {/* TAB 6: FINAL ACCOUNTS */}
+      {activeTab === 'final' && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <ReportCard
+            icon={Calculator}
+            title="Trial Balance"
+            description="Group-wise & Ledger-wise closing Debit & Credit balances with reconciliation check."
+            count={countOf('trial-balance')}
+            onPreview={() => openPreview('trial-balance')}
+            onExcel={() => handleExportReport('trial-balance', 'xlsx')}
+            onPdf={() => handleExportReport('trial-balance', 'pdf')}
+          />
+          <ReportCard
+            icon={TrendingUp}
+            title="Trading & Profit & Loss Account"
+            description="Opening/Closing Stock, Purchases, Direct Freight, Net Sales, Indirect Expenses & Net Profit."
+            count={countOf('trading-pl')}
+            onPreview={() => openPreview('trading-pl')}
+            onExcel={() => handleExportReport('trading-pl', 'xlsx')}
+            onPdf={() => handleExportReport('trading-pl', 'pdf')}
+          />
+          <ReportCard
+            icon={Landmark}
+            title="Balance Sheet (Summary)"
+            description="Year-end Liabilities (Capital, Creditors, Tax) vs Assets (Stock, Debtors, Cash, Bank, ITC)."
+            count={countOf('balance-sheet')}
+            onPreview={() => openPreview('balance-sheet')}
+            onExcel={() => handleExportReport('balance-sheet', 'xlsx')}
+            onPdf={() => handleExportReport('balance-sheet', 'pdf')}
+          />
+        </div>
+      )}
+
+      {/* Preview Modal */}
       {previewReport && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2 sm:p-4"
           onClick={() => setPreviewReport(null)}
         >
           <div
-            className="w-full max-w-6xl max-h-[90vh] rounded-2xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
+            className="w-full max-w-6xl max-h-[90vh] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="font-display text-base font-bold text-slate-900 truncate">
-                  {previewQuery.data?.title ?? 'Report Preview'}
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {previewQuery.data
-                    ? `Sheet: ${previewQuery.data.sheetName} • ${previewQuery.data.pagination.totalRows} total rows • Scroll horizontally to inspect all columns`
-                    : 'Fetching preview rows...'}
+            <div className="px-5 py-3.5 bg-[#1E3A5F] text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div>
+                <h3 className="font-bold text-sm sm:text-base">
+                  {previewQuery.data?.title ?? 'Loading preview...'}
+                </h3>
+                <p className="text-[11px] text-slate-200">
+                  {previewQuery.data?.pagination.totalRows ?? 0} total rows • {fromDate} to {toDate}
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={previewSearch}
+                  onChange={(e) => setPreviewSearch(e.target.value)}
+                  placeholder="Search inside preview..."
+                  className="px-2.5 py-1.5 rounded-lg bg-white/15 text-white placeholder:text-slate-300 text-xs focus:outline-none"
+                />
                 <button
                   type="button"
-                  onClick={() => handleExportReport(previewReport, 'xlsx')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E3A5F] hover:bg-[#162D4A] text-white px-3.5 py-2 text-xs font-semibold"
+                  onClick={() => handleExportReport(previewReport, 'xlsx', previewOverrideView)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Excel
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPreviewReport(null)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                  aria-label="Close preview"
+                  onClick={() => handleExportReport(previewReport, 'pdf', previewOverrideView)}
+                  className="px-3 py-1.5 rounded-lg bg-white text-[#1E3A5F] hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-1"
                 >
-                  <X className="w-5 h-5" />
+                  <FileText className="w-3.5 h-3.5" />
+                  PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewReport(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/15"
+                >
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto">
+            <div className="flex-1 overflow-auto p-4">
               {previewQuery.isLoading ? (
-                <div className="p-4">
-                  <TableRowsSkeleton rows={8} cols={7} />
+                <TableRowsSkeleton rows={8} cols={6} />
+              ) : previewQuery.error ? (
+                <div className="py-10 text-center text-sm text-red-600">
+                  {previewQuery.error instanceof Error ? previewQuery.error.message : 'Unable to load preview'}
                 </div>
-              ) : previewQuery.isError ? (
-                <div className="p-8 text-center text-sm text-red-600">
-                  {previewQuery.error instanceof Error
-                    ? previewQuery.error.message
-                    : 'Unable to load report preview.'}
+              ) : filteredPreviewRows.length === 0 ? (
+                <div className="py-12 text-center text-sm text-slate-500">
+                  No records match your current period and filters.
                 </div>
-              ) : previewQuery.data && previewQuery.data.rows.length === 0 ? (
-                <div className="p-10 text-center text-sm text-slate-500">
-                  No rows match the selected filters for this period.
-                </div>
-              ) : previewQuery.data ? (
-                <table className="w-full text-xs border-collapse">
-                  <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 shadow-[0_1px_0_0_rgba(226,232,240,1)]">
+              ) : (
+                <table className="w-full text-xs border border-slate-200">
+                  <thead className="bg-slate-100 text-slate-700 sticky top-0 z-10">
                     <tr>
-                      {previewQuery.data.columns.map((col) => {
-                        const isNumeric = col.kind !== 'text';
-                        return (
-                          <th
-                            key={col.key}
-                            className={`px-3 py-2.5 font-semibold text-slate-600 whitespace-nowrap ${
-                              isNumeric ? 'text-right' : 'text-left'
-                            }`}
-                          >
-                            {col.label}
-                          </th>
-                        );
-                      })}
+                      {previewQuery.data?.columns.map((c) => (
+                        <th
+                          key={c.key}
+                          className={`px-3 py-2.5 border-b border-slate-200 whitespace-nowrap font-bold ${
+                            c.kind === 'text' ? 'text-left' : 'text-right'
+                          }`}
+                        >
+                          {c.label.replace(/_/g, ' ')}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {previewQuery.data.rows.map((row, rIdx) => (
-                      <tr key={rIdx} className="hover:bg-slate-50/70">
-                        {previewQuery.data!.columns.map((col) => {
-                          const isNumeric = col.kind !== 'text';
-                          return (
-                            <td
-                              key={col.key}
-                              className={`px-3 py-2 whitespace-nowrap text-slate-700 ${
-                                isNumeric ? 'text-right tabular-nums' : 'text-left'
-                              }`}
-                            >
-                              {formatPreviewCell(col, row[col.key])}
-                            </td>
-                          );
-                        })}
+                  <tbody className="divide-y divide-slate-200">
+                    {filteredPreviewRows.map((row, rIdx) => (
+                      <tr key={rIdx} className="hover:bg-slate-50">
+                        {previewQuery.data?.columns.map((c) => (
+                          <td
+                            key={c.key}
+                            className={`px-3 py-2 whitespace-nowrap ${
+                              c.kind === 'text' ? 'text-left text-slate-800' : 'text-right tabular-nums text-slate-900 font-medium'
+                            }`}
+                          >
+                            {formatPreviewCell(c, row[c.key])}
+                          </td>
+                        ))}
                       </tr>
                     ))}
                   </tbody>
-                  {previewQuery.data.totalsRow && (
-                    <tfoot className="bg-slate-100/90 border-t-2 border-slate-300 font-bold text-slate-900">
+                  {previewQuery.data?.totalsRow && (
+                    <tfoot className="bg-slate-100 font-bold text-slate-900 border-t-2 border-slate-300 sticky bottom-0">
                       <tr>
-                        {previewQuery.data.columns.map((col) => {
-                          const isNumeric = col.kind !== 'text';
-                          const raw = previewQuery.data!.totalsRow![col.key];
-                          return (
-                            <td
-                              key={col.key}
-                              className={`px-3 py-2.5 whitespace-nowrap ${
-                                isNumeric ? 'text-right tabular-nums' : 'text-left'
-                              }`}
-                            >
-                              {raw !== undefined && raw !== null && raw !== ''
-                                ? formatPreviewCell(col, raw)
-                                : ''}
-                            </td>
-                          );
-                        })}
+                        {previewQuery.data.columns.map((c) => (
+                          <td
+                            key={c.key}
+                            className={`px-3 py-2.5 whitespace-nowrap ${
+                              c.kind === 'text' ? 'text-left' : 'text-right tabular-nums'
+                            }`}
+                          >
+                            {formatPreviewCell(c, previewQuery.data?.totalsRow?.[c.key])}
+                          </td>
+                        ))}
                       </tr>
                     </tfoot>
                   )}
                 </table>
-              ) : null}
+              )}
             </div>
 
             {previewQuery.data && previewQuery.data.pagination.totalPages > 1 && (
-              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
-                <span className="tabular-nums">
-                  Page {previewQuery.data.pagination.page} of{' '}
-                  {previewQuery.data.pagination.totalPages}
+              <div className="px-5 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+                <span>
+                  Page {previewQuery.data.pagination.page} of {previewQuery.data.pagination.totalPages}
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="flex gap-2">
                   <button
                     type="button"
                     disabled={previewPage <= 1}
                     onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold disabled:opacity-40"
+                    className="px-3 py-1 rounded-lg border border-slate-300 bg-white disabled:opacity-50"
                   >
                     Previous
                   </button>
@@ -1360,7 +1500,7 @@ export function AccountingReportsPage() {
                     type="button"
                     disabled={previewPage >= previewQuery.data.pagination.totalPages}
                     onClick={() => setPreviewPage((p) => p + 1)}
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold disabled:opacity-40"
+                    className="px-3 py-1 rounded-lg border border-slate-300 bg-white disabled:opacity-50"
                   >
                     Next
                   </button>
@@ -1370,6 +1510,256 @@ export function AccountingReportsPage() {
           </div>
         </div>
       )}
+
+      {/* GSTR-2B Reconciliation Modal */}
+      {gstr2bModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3"
+          onClick={() => setGstr2bModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[88vh] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-[#1E3A5F] text-white flex items-center justify-between">
+              <h3 className="font-bold text-sm">GSTR-2B vs Books ITC Reconciliation</h3>
+              <button type="button" onClick={() => setGstr2bModalOpen(false)} className="p-1">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 overflow-y-auto text-sm">
+              <div className="border border-dashed border-slate-300 rounded-xl p-4 text-center space-y-2">
+                <p className="text-xs text-slate-600">
+                  Upload GSTR-2B CSV / Excel / JSON exported from GST Portal for period{' '}
+                  <strong>{fromDate} to {toDate}</strong>
+                </p>
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1E3A5F] text-white text-xs font-semibold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  {gstr2bMutation.isPending ? 'Comparing...' : 'Upload GSTR-2B File'}
+                  <input
+                    type="file"
+                    accept=".csv,.xlsx,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) gstr2bMutation.mutate(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                {gstr2bError && <p className="text-xs text-red-600">{gstr2bError}</p>}
+              </div>
+
+              {gstr2bResult && (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                      <div className="text-emerald-700 font-semibold">Matched</div>
+                      <div className="text-lg font-bold">{gstr2bResult.summary.matched}</div>
+                    </div>
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+                      <div className="text-amber-700 font-semibold">Value Mismatch</div>
+                      <div className="text-lg font-bold">{gstr2bResult.summary.value_mismatch}</div>
+                    </div>
+                    <div className="bg-red-50 border border-red-200 rounded-xl p-2.5">
+                      <div className="text-red-700 font-semibold">Missing in Books</div>
+                      <div className="text-lg font-bold">{gstr2bResult.summary.missing_in_books}</div>
+                    </div>
+                    <div className="bg-slate-100 border border-slate-300 rounded-xl p-2.5">
+                      <div className="text-slate-700 font-semibold">Missing in 2B</div>
+                      <div className="text-lg font-bold">{gstr2bResult.summary.missing_in_2b}</div>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-100">
+                        <tr>
+                          <th className="text-left px-3 py-2">Status</th>
+                          <th className="text-left px-3 py-2">GSTIN</th>
+                          <th className="text-left px-3 py-2">Invoice</th>
+                          <th className="text-right px-3 py-2">Books Tax</th>
+                          <th className="text-right px-3 py-2">2B Tax</th>
+                          <th className="text-right px-3 py-2">Diff</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {gstr2bResult.rows.map((r, i) => (
+                          <tr key={i}>
+                            <td className="px-3 py-2 font-bold">{r.status}</td>
+                            <td className="px-3 py-2 font-mono">{r.supplier_gstin}</td>
+                            <td className="px-3 py-2">{r.invoice_no}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">{fmtInr(r.books_tax)}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">{fmtInr(r.portal_tax)}</td>
+                            <td className="px-3 py-2 text-right tabular-nums font-semibold">{fmtInr(r.diff)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Right-Side Ledger Mapping Slide-Over Drawer */}
+      {configOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/40"
+          onClick={() => setConfigOpen(false)}
+        >
+          <aside
+            className="w-full max-w-lg bg-white h-full shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-[#1E3A5F] text-white flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-base">Accounting Ledger Mapping</h3>
+                <p className="text-[11px] text-slate-200">
+                  Customize ledger names for Miracle, TallyPrime, BUSY &amp; Zoho exports
+                </p>
+              </div>
+              <button type="button" onClick={() => setConfigOpen(false)} className="p-1.5 rounded-lg hover:bg-white/15">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveConfigMutation.mutate(configForm);
+              }}
+              className="flex-1 overflow-y-auto p-5 space-y-3.5 text-sm"
+            >
+              {configMsg && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800">
+                  {configMsg}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Default Export Software</label>
+                <CustomSelect
+                  label="Software"
+                  value={configForm.defaultSoftwarePreset}
+                  onChange={(v) =>
+                    setConfigForm({ ...configForm, defaultSoftwarePreset: v as SoftwarePreset })
+                  }
+                  options={SOFTWARE_OPTIONS}
+                />
+              </div>
+              {(
+                [
+                  ['partyAccountGroup', 'Party Account Group'],
+                  ['salesLedgerLocalTemplate', 'Local Sales Ledger Template ({rate})'],
+                  ['salesLedgerIgstTemplate', 'IGST Sales Ledger Template ({rate})'],
+                  ['salesReturnLedger', 'Sales Return Ledger'],
+                  ['chargesLedger', 'Charges / Freight Ledger'],
+                  ['roundOffLedger', 'Round Off Ledger'],
+                  ['cashLedger', 'Cash Ledger'],
+                  ['bankLedger', 'Bank / UPI Ledger'],
+                ] as const
+              ).map(([key, label]) => (
+                <div key={key}>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">{label}</label>
+                  <input
+                    required
+                    value={configForm[key]}
+                    onChange={(e) => setConfigForm({ ...configForm, [key]: e.target.value })}
+                    className="w-full h-10 px-3 border border-slate-300 rounded-xl"
+                  />
+                </div>
+              ))}
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setConfigOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={saveConfigMutation.isPending}
+                  className="px-5 py-2 rounded-xl bg-[#1E3A5F] text-white text-xs font-semibold"
+                >
+                  {saveConfigMutation.isPending ? 'Saving...' : 'Save Mapping'}
+                </button>
+              </div>
+            </form>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ReportCardProps {
+  icon: typeof FileSpreadsheet;
+  title: string;
+  description: string;
+  count: number;
+  onPreview: () => void;
+  onExcel: () => void;
+  onPdf?: () => void;
+  extra?: React.ReactNode;
+}
+
+function ReportCard({
+  icon: Icon,
+  title,
+  description,
+  count,
+  onPreview,
+  onExcel,
+  onPdf,
+  extra,
+}: ReportCardProps) {
+  return (
+    <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col justify-between gap-4">
+      <div className="space-y-2.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 text-[#1E3A5F] flex items-center justify-center shrink-0">
+              <Icon className="w-4 h-4" />
+            </div>
+            <h3 className="font-display text-sm font-bold text-slate-900 leading-snug">{title}</h3>
+          </div>
+          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold tabular-nums shrink-0">
+            {count}
+          </span>
+        </div>
+        <p className="text-xs text-slate-600 leading-relaxed">{description}</p>
+        {extra && <div className="pt-1">{extra}</div>}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+        <button
+          type="button"
+          onClick={onPreview}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          Preview
+        </button>
+        <button
+          type="button"
+          onClick={onExcel}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1E3A5F] hover:bg-[#162D4A] text-white text-xs font-semibold cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5" />
+          Excel
+        </button>
+        {onPdf && (
+          <button
+            type="button"
+            onClick={onPdf}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            PDF
+          </button>
+        )}
+      </div>
     </div>
   );
 }

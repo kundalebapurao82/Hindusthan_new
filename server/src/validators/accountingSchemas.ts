@@ -11,6 +11,25 @@ export const REPORT_KEYS = [
   'reconciliation',
   'closing-stock',
   'gstr1-summary',
+  // Miracle-equivalent Accounting, Inventory Analysis, ITC & Year-End Statements
+  'party-ledger',
+  'day-book',
+  'cash-book',
+  'bank-book',
+  'purchase-register',
+  'debit-notes',
+  'supplier-payments',
+  'expense-register',
+  'outstanding-receivable',
+  'outstanding-payable',
+  'stock-ledger',
+  'slow-moving-stock',
+  'sales-purchase-margin',
+  'purchase-itc-register',
+  'gstr3b-net',
+  'trial-balance',
+  'trading-pl',
+  'balance-sheet',
 ] as const;
 export type AccountingReportKey = (typeof REPORT_KEYS)[number];
 
@@ -54,6 +73,13 @@ export const accountingFiltersSchema = z.object({
   from: z.string().trim().optional(),
   to: z.string().trim().optional(),
   partyId: z.string().trim().optional(),
+  supplierId: z.string().trim().optional(),
+  accountGroup: z.enum(['ALL', 'DEBTORS', 'CREDITORS']).default('ALL'),
+  city: z.string().trim().optional(),
+  state: z.string().trim().optional(),
+  companyId: z.string().trim().optional(),
+  categoryId: z.string().trim().optional(),
+  productId: z.string().trim().optional(),
   customerType: z.enum(['ALL', 'B2B', 'B2C']).default('ALL'),
   supplyType: z.enum(['ALL', 'INTRA', 'INTER']).default('ALL'),
   gstRate: z
@@ -65,8 +91,28 @@ export const accountingFiltersSchema = z.object({
       const n = Number(v);
       return Number.isFinite(n) && n >= 0 ? n : undefined;
     }),
+  paymentMode: z
+    .enum(['ALL', 'CASH', 'UPI', 'BANK', 'NEFT', 'RTGS', 'CHEQUE'])
+    .default('ALL'),
+  voucherType: z
+    .enum([
+      'ALL',
+      'SALES',
+      'PURCHASE',
+      'RECEIPT',
+      'SUPPLIER_PAYMENT',
+      'CREDIT_NOTE',
+      'DEBIT_NOTE',
+      'EXPENSE',
+    ])
+    .default('ALL'),
   preset: z.enum(SOFTWARE_PRESETS).optional(),
   mode: z.enum(['bill_wise', 'item_wise']).default('bill_wise'),
+  viewMode: z
+    .enum(['bill_wise', 'item_wise', 'party_wise', 'month_wise', 'brand_wise'])
+    .optional(),
+  slowDays: z.coerce.number().int().min(1).max(365).default(30),
+  search: z.string().trim().optional(),
   partyScope: z.enum(['active_in_period', 'all_active']).default('active_in_period'),
   format: z.enum(['xlsx', 'pdf']).default('xlsx'),
   page: z.coerce.number().int().min(1).default(1),

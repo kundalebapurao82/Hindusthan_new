@@ -308,6 +308,12 @@ adminRouter.put('/settings', requirePermission('settings.business'), async (req,
         invoice_seq: parsed.invoice_seq,
         invoice_fy: parsed.invoice_fy,
         terms_of_payment: parsed.terms_of_payment,
+        ...(parsed.opening_cash_balance !== undefined
+          ? { opening_cash_balance: new Prisma.Decimal(parsed.opening_cash_balance.toFixed(2)) }
+          : {}),
+        ...(parsed.opening_bank_balance !== undefined
+          ? { opening_bank_balance: new Prisma.Decimal(parsed.opening_bank_balance.toFixed(2)) }
+          : {}),
       },
       create: {
         tenant_id: req.tenantId!,
@@ -320,6 +326,12 @@ adminRouter.put('/settings', requirePermission('settings.business'), async (req,
         invoice_seq: parsed.invoice_seq,
         invoice_fy: parsed.invoice_fy,
         terms_of_payment: parsed.terms_of_payment,
+        ...(parsed.opening_cash_balance !== undefined
+          ? { opening_cash_balance: new Prisma.Decimal(parsed.opening_cash_balance.toFixed(2)) }
+          : {}),
+        ...(parsed.opening_bank_balance !== undefined
+          ? { opening_bank_balance: new Prisma.Decimal(parsed.opening_bank_balance.toFixed(2)) }
+          : {}),
       },
     });
     res.json({ settings });
@@ -639,6 +651,8 @@ adminRouter.put('/settings/gst', requirePermission('settings.gst'), async (req, 
         gst_rate_high: new Prisma.Decimal(parsed.gst_rate_high.toFixed(2)),
         credit_note_prefix: parsed.credit_note_prefix,
         credit_note_seq: parsed.credit_note_seq,
+        ...(parsed.debit_note_prefix ? { debit_note_prefix: parsed.debit_note_prefix } : {}),
+        ...(parsed.debit_note_seq !== undefined ? { debit_note_seq: parsed.debit_note_seq } : {}),
       },
     });
     const logEntry = await prisma.activityLog.create({
