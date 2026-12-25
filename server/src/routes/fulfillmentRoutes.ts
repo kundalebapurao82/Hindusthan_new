@@ -9,6 +9,7 @@ import {
   dispatchOrderAtomically,
   listFulfillmentOrders,
   listPendingQueue,
+  moveOrderToPendingAtomically,
 } from '../services/fulfillmentService';
 
 export const fulfillmentRouter = Router();
@@ -59,6 +60,24 @@ fulfillmentRouter.post('/orders/:id/bill', requirePermission('billing.finalize')
     next(err);
   }
 });
+
+fulfillmentRouter.post(
+  '/orders/:id/move-to-pending',
+  requirePermission('orders.process', 'billing.finalize', 'pending.manage'),
+  async (req, res, next) => {
+    try {
+      const result = await moveOrderToPendingAtomically(
+        req.tenantId!,
+        String(req.params.id),
+        req.authUser!.id,
+        req.body
+      );
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 fulfillmentRouter.post('/orders/:id/dispatch', requirePermission('orders.process'), async (req, res, next) => {
   try {

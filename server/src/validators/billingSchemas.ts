@@ -16,7 +16,22 @@ const optionalText = (max: number) =>
     .nullable()
     .transform((v) => (v && v.length > 0 ? v : null));
 
-export const PAYMENT_MODES = ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'CARD', 'OTHER'] as const;
+export const STANDARD_PAYMENT_MODES = ['CASH', 'UPI', 'NET_BANKING', 'CHEQUE'] as const;
+
+export const PAYMENT_MODES = [
+  'CASH',
+  'UPI',
+  'NET_BANKING',
+  'CHEQUE',
+  'BANK_TRANSFER',
+  'BANK',
+  'NEFT',
+  'RTGS',
+  'IMPS',
+  'ONLINE',
+  'CARD',
+  'OTHER',
+] as const;
 
 export const billLineDraftSchema = z.object({
   variant_id: z.string().trim().min(1, 'Product variant is required').max(64),
@@ -138,4 +153,23 @@ export const recordPaymentSchema = z.object({
     .trim()
     .optional()
     .refine((v) => !v || !Number.isNaN(Date.parse(v)), 'Valid payment date is required'),
+});
+
+export const recordPartyPaymentSchema = z.object({
+  party_id: z.string().trim().min(1, 'Please select a retailer (party)'),
+  amount: money('Amount').refine((v) => v > 0, 'Amount must be greater than 0'),
+  mode: z.enum(PAYMENT_MODES),
+  paid_at: z
+    .string()
+    .trim()
+    .optional()
+    .refine((v) => !v || !Number.isNaN(Date.parse(v)), 'Valid payment date is required'),
+  reference: optionalText(120),
+  notes: optionalText(300),
+  invoice_id: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
 });

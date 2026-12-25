@@ -9,7 +9,11 @@ import {
 } from '../lib/socketHub';
 import { HttpError } from '../utils/httpError';
 import { amountToIndianWords } from '../utils/indianWords';
-import { createOrderSchema, dispatchOrderSchema } from '../validators/fulfillmentSchemas';
+import {
+  createOrderSchema,
+  dispatchOrderSchema,
+  moveOrderToPendingSchema,
+} from '../validators/fulfillmentSchemas';
 import {
   billDraftSchema,
   billFinalizeSchema,
@@ -26,6 +30,7 @@ import {
 } from './billingService';
 import { summariesMatch } from './billingCalc';
 import { computeSellingRate, resolveBillingRate, round2 } from './pricingService';
+import { generateNextReceiptNo } from './paymentService';
 
 type BillFinalizeInput = ReturnType<typeof billFinalizeSchema.parse>;
 import {
@@ -91,6 +96,8 @@ export async function createWholesalerOrder(tenantId: string, actorId: string, r
   const variantMap = new Map(variants.map((v) => [v.id, v]));
   const totalPacks = Array.from(mergedPacks.values()).reduce((sum, p) => sum + p, 0);
 
+  const sendAllToPending = Boolean(parsed.send_all_to_pending);
+
   const res = await prisma.$transaction(async (tx) => {
     const orderNumber = generateOrderNumber();
 
@@ -100,7 +107,7 @@ export async function createWholesalerOrder(tenantId: string, actorId: string, r
         order_number: orderNumber,
         party_id: party.id,
         order_type: parsed.order_type,
-        status: OrderStatus.TO_BILL,
+        status: sendAllToPending ? OrderStatus.PENDING : OrderStatus.TO_BILL,
         processed_by: actorId,
         items: {
           create: variantIds.map((vid) => {
@@ -117,7 +124,7 @@ export async function createWholesalerOrder(tenantId: string, actorId: string, r
               tenant_id: tenantId,
               variant_id: vid,
               ordered_packs: packs,
-              billed_packs: packs,
+              billed_packs: sendAllToPending ? 0 : packs,
               pieces_per_pack: pcsPerPack,
               total_pcs: totalPcs,
               mrp_snapshot: mrp === null ? null : new Prisma.Decimal(mrp.toFixed(2)),
@@ -133,19 +140,39 @@ export async function createWholesalerOrder(tenantId: string, actorId: string, r
       },
     });
 
+    if (sendAllToPending) {
+      await tx.pendingOrderItem.createMany({
+        data: variantIds.map((vid) => ({
+          tenant_id: tenantId,
+          order_id: createdOrder.id,
+          party_id: party.id,
+          variant_id: vid,
+          unfulfilled_packs: mergedPacks.get(vid)!,
+        })),
+      });
+    }
+
     const logEntry = await tx.activityLog.create({
       data: {
         tenant_id: tenantId,
         actor_id: actorId,
-        action_type: 'CREATE_ORDER',
+        action_type: sendAllToPending ? 'MOVE_ORDER_TO_PENDING' : 'CREATE_ORDER',
         entity_type: 'ORDER',
         entity_id: createdOrder.id,
-        details_json: {
-          order_number: createdOrder.order_number,
-          party_firm_name: party.firm_name,
-          items_count: createdOrder.items.length,
-          total_packs: totalPacks,
-        },
+        details_json: sendAllToPending
+          ? {
+              order_number: createdOrder.order_number,
+              party_firm_name: party.firm_name,
+              item_count: createdOrder.items.length,
+              total_pending_packs: totalPacks,
+              created_directly_as_pending: true,
+            }
+          : {
+              order_number: createdOrder.order_number,
+              party_firm_name: party.firm_name,
+              items_count: createdOrder.items.length,
+              total_packs: totalPacks,
+            },
       },
     });
 
@@ -159,26 +186,31 @@ export async function createWholesalerOrder(tenantId: string, actorId: string, r
     status: res.order.status,
     order_type: res.order.order_type,
   });
+  if (sendAllToPending) {
+    emitPendingUpdated(tenantId);
+  }
   emitAuditCreated(tenantId, {
     id: res.logEntry.id,
     actor_id: actorId,
-    action_type: 'CREATE_ORDER',
+    action_type: sendAllToPending ? 'MOVE_ORDER_TO_PENDING' : 'CREATE_ORDER',
     entity_type: 'ORDER',
     entity_id: res.order.id,
     details_json: res.logEntry.details_json,
     timestamp: res.logEntry.timestamp.toISOString(),
   });
-  void notifyOrderCreated({
-    tenantId,
-    orderId: res.order.id,
-    orderNumber: res.order.order_number,
-    partyId: party.id,
-    firmName: party.firm_name,
-    totalPacks,
-    actorId,
-  }).catch((err) => {
-    console.error('Failed to send order-created notifications:', err);
-  });
+  if (!sendAllToPending) {
+    void notifyOrderCreated({
+      tenantId,
+      orderId: res.order.id,
+      orderNumber: res.order.order_number,
+      partyId: party.id,
+      firmName: party.firm_name,
+      totalPacks,
+      actorId,
+    }).catch((err) => {
+      console.error('Failed to send order-created notifications:', err);
+    });
+  }
 
   return {
     id: res.order.id,
@@ -188,6 +220,7 @@ export async function createWholesalerOrder(tenantId: string, actorId: string, r
     order_type: res.order.order_type,
     total_items: res.order.items.length,
     total_packs: totalPacks,
+    pending_count: sendAllToPending ? res.order.items.length : 0,
     created_at: res.order.created_at,
   };
 }
@@ -271,7 +304,11 @@ export async function listFulfillmentOrders(tenantId: string, statusFilter?: str
     },
     total_items: order.items.length,
     total_packs: order.items.reduce(
-      (sum, it) => sum + (order.status === OrderStatus.TO_BILL ? it.ordered_packs : it.billed_packs),
+      (sum, it) =>
+        sum +
+        (order.status === OrderStatus.TO_BILL || order.status === OrderStatus.PENDING
+          ? it.ordered_packs
+          : it.billed_packs),
       0
     ),
     sales_invoice: order.sales_invoice
@@ -1066,6 +1103,9 @@ export async function billOrderAtomically(
       };
 
       // 7. Phase 2 writes: batch-create order items, pending items, invoice items, payment & audit log
+      const inlineReceiptNo =
+        payment && amountReceived > 0 ? await generateNextReceiptNo(tx, tenantId) : null;
+
       const [, , , , logEntry] = await Promise.all([
         orderItemRows.length > 0
           ? tx.orderItem.createMany({ data: orderItemRows })
@@ -1109,12 +1149,21 @@ export async function billOrderAtomically(
           ? tx.payment.create({
               data: {
                 tenant_id: tenantId,
+                receipt_no: inlineReceiptNo,
                 invoice_id: createdInvoice.id,
                 party_id: lockedOrder.party_id,
                 amount: dec(amountReceived),
+                unallocated_amount: dec(0),
                 mode: payment.mode,
                 reference: payment.reference ?? null,
                 created_by: actorId,
+                allocations: {
+                  create: {
+                    tenant_id: tenantId,
+                    invoice_id: createdInvoice.id,
+                    allocated_amount: dec(amountReceived),
+                  },
+                },
               },
             })
           : Promise.resolve(null),
@@ -1267,6 +1316,198 @@ function legacyDraftFrom(ctx: BillContext, opts: BillFinalizeInput): BillDraft {
       : {}),
     ...(opts.no_of_parcels !== undefined ? { no_of_parcels: opts.no_of_parcels } : {}),
     ...(opts.transport_name !== undefined ? { transport_name: opts.transport_name } : {}),
+  };
+}
+
+/**
+ * Moves an all-out-of-stock (0 billed items) TO_BILL order directly to Master Pending.
+ * Strict accounting guarantee:
+ *  - Creates NO SalesInvoice
+ *  - Does NOT deduct stock
+ *  - Does NOT increment ShopSettings.invoice_seq
+ */
+export async function moveOrderToPendingAtomically(
+  tenantId: string,
+  orderId: string,
+  actorId: string,
+  rawBody?: unknown
+) {
+  const parsedBody = moveOrderToPendingSchema.parse(rawBody ?? {});
+
+  const result = await prisma.$transaction(async (tx) => {
+    const lockedOrders = await tx.$queryRaw<
+      Array<{ id: string; status: OrderStatus; party_id: string; order_number: string }>
+    >(
+      Prisma.sql`SELECT id, status, party_id, order_number FROM "orders" WHERE id = ${orderId} AND tenant_id = ${tenantId} FOR UPDATE`
+    );
+    const lockedOrder = lockedOrders[0];
+    if (!lockedOrder) {
+      throw new HttpError(404, 'Order not found');
+    }
+    if (lockedOrder.status !== OrderStatus.TO_BILL) {
+      throw new HttpError(
+        400,
+        `Only TO_BILL orders can be moved to pending (current status: ${lockedOrder.status})`
+      );
+    }
+
+    const existingItems = await tx.orderItem.findMany({
+      where: { order_id: orderId, tenant_id: tenantId },
+    });
+
+    // Resolve final pending lines: optional override from billing modal, else existing order items
+    const resolvedByVariant = new Map<string, number>();
+    if (parsedBody?.lines && parsedBody.lines.length > 0) {
+      for (const line of parsedBody.lines) {
+        const packs = Math.max(0, Math.floor(line.ordered_packs));
+        if (packs > 0) {
+          resolvedByVariant.set(line.variant_id, (resolvedByVariant.get(line.variant_id) ?? 0) + packs);
+        }
+      }
+      // Verify any extra variants belong to this tenant
+      const existingVariantIds = new Set(existingItems.map((i) => i.variant_id));
+      const extraVariantIds = [...resolvedByVariant.keys()].filter(
+        (vid) => !existingVariantIds.has(vid)
+      );
+      if (extraVariantIds.length > 0) {
+        const validExtras = await tx.productVariant.findMany({
+          where: { id: { in: extraVariantIds }, tenant_id: tenantId },
+          include: { product: { select: { pieces_per_pack: true, mrp: true, markdown_pct: true, rate: true } } },
+        });
+        if (validExtras.length !== extraVariantIds.length) {
+          throw new HttpError(400, 'One or more selected variants were not found');
+        }
+        await tx.orderItem.createMany({
+          data: validExtras.map((v) => {
+            const packs = resolvedByVariant.get(v.id)!;
+            const pcsPerPack = v.product.pieces_per_pack;
+            const mrp = v.product.mrp === null ? null : Number(v.product.mrp);
+            const mdPct = Number(v.product.markdown_pct ?? 0);
+            const rate =
+              resolveBillingRate({ rate: v.product.rate, mrp, markdown_pct: v.product.markdown_pct }) ?? 0;
+            const totalPcs = packs * pcsPerPack;
+            return {
+              tenant_id: tenantId,
+              order_id: orderId,
+              variant_id: v.id,
+              ordered_packs: packs,
+              billed_packs: 0,
+              pieces_per_pack: pcsPerPack,
+              total_pcs: totalPcs,
+              mrp_snapshot: mrp === null ? null : new Prisma.Decimal(mrp.toFixed(2)),
+              markdown_pct: mdPct,
+              computed_rate: new Prisma.Decimal(rate.toFixed(2)),
+              line_amount: new Prisma.Decimal(round2(totalPcs * rate).toFixed(2)),
+            };
+          }),
+        });
+      }
+    } else {
+      for (const item of existingItems) {
+        if (item.ordered_packs > 0) {
+          resolvedByVariant.set(
+            item.variant_id,
+            (resolvedByVariant.get(item.variant_id) ?? 0) + item.ordered_packs
+          );
+        }
+      }
+    }
+
+    if (resolvedByVariant.size === 0) {
+      throw new HttpError(400, 'Order must have at least one item with packs greater than 0');
+    }
+
+    // Clear any stale pending items for this order to prevent duplicates
+    await tx.pendingOrderItem.deleteMany({
+      where: { order_id: orderId, tenant_id: tenantId },
+    });
+
+    // Update existing OrderItem rows (billed_packs = 0, reflect overridden ordered_packs if provided)
+    for (const item of existingItems) {
+      const nextOrdered = resolvedByVariant.get(item.variant_id);
+      await tx.orderItem.update({
+        where: { id: item.id },
+        data: {
+          billed_packs: 0,
+          ...(nextOrdered !== undefined ? { ordered_packs: nextOrdered } : {}),
+        },
+      });
+    }
+
+    const pendingRows = Array.from(resolvedByVariant.entries()).map(([variantId, packs]) => ({
+      tenant_id: tenantId,
+      order_id: orderId,
+      party_id: lockedOrder.party_id,
+      variant_id: variantId,
+      unfulfilled_packs: packs,
+    }));
+
+    await tx.pendingOrderItem.createMany({ data: pendingRows });
+
+    const updatedOrder = await tx.order.update({
+      where: { id: orderId },
+      data: {
+        status: OrderStatus.PENDING,
+        processed_by: actorId,
+        bill_draft_json: Prisma.DbNull,
+      },
+      select: {
+        id: true,
+        order_number: true,
+        party_id: true,
+        order_type: true,
+        status: true,
+        updated_at: true,
+      },
+    });
+
+    const totalPendingPacks = pendingRows.reduce((s, r) => s + r.unfulfilled_packs, 0);
+
+    const logEntry = await tx.activityLog.create({
+      data: {
+        tenant_id: tenantId,
+        actor_id: actorId,
+        action_type: 'MOVE_ORDER_TO_PENDING',
+        entity_type: 'ORDER',
+        entity_id: orderId,
+        details_json: {
+          order_number: lockedOrder.order_number,
+          total_pending_packs: totalPendingPacks,
+          item_count: pendingRows.length,
+        },
+      },
+    });
+
+    return {
+      order: updatedOrder,
+      pendingCount: pendingRows.length,
+      totalPendingPacks,
+      logEntry,
+    };
+  });
+
+  emitOrderUpdated(tenantId, {
+    order_id: result.order.id,
+    order_number: result.order.order_number,
+    party_id: result.order.party_id,
+    status: result.order.status,
+    order_type: result.order.order_type,
+  });
+  emitPendingUpdated(tenantId);
+  emitAuditCreated(tenantId, {
+    id: result.logEntry.id,
+    actor_id: actorId,
+    action_type: 'MOVE_ORDER_TO_PENDING',
+    entity_type: 'ORDER',
+    entity_id: orderId,
+    details_json: result.logEntry.details_json,
+    timestamp: result.logEntry.timestamp.toISOString(),
+  });
+
+  return {
+    order: result.order,
+    pendingCount: result.pendingCount,
+    totalPendingPacks: result.totalPendingPacks,
   };
 }
 

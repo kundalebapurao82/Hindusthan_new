@@ -104,6 +104,7 @@ export async function runSupabaseBackup(
       uploadedAssets,
       invoiceItems,
       payments,
+      paymentAllocations,
       creditNotes,
       creditNoteItems,
       rolePermissions,
@@ -125,6 +126,7 @@ export async function runSupabaseBackup(
       prisma.uploadedAsset.findMany(),
       prisma.salesInvoiceItem.findMany(),
       prisma.payment.findMany(),
+      prisma.paymentAllocation.findMany(),
       prisma.creditNote.findMany(),
       prisma.creditNoteItem.findMany(),
       prisma.rolePermission.findMany(),
@@ -196,6 +198,9 @@ export async function runSupabaseBackup(
     );
     await upsertInBatches(payments, (pay) =>
       remote.payment.upsert({ where: { id: pay.id }, create: pay, update: pay })
+    );
+    await upsertInBatches(paymentAllocations, (pa) =>
+      remote.paymentAllocation.upsert({ where: { id: pa.id }, create: pa, update: pa })
     );
     await upsertInBatches(creditNotes, (cn) => {
       const data = { ...cn, snapshot_json: cn.snapshot_json as Prisma.InputJsonValue };

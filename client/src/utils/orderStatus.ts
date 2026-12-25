@@ -1,4 +1,4 @@
-export type OrderStatus = 'TO_BILL' | 'BILLED' | 'DISPATCHED';
+export type OrderStatus = 'TO_BILL' | 'BILLED' | 'DISPATCHED' | 'PENDING';
 
 export type OrderViewerRole = 'SUPER_ADMIN' | 'ADMIN' | 'WORKER';
 
@@ -6,6 +6,7 @@ export const ORDER_STATUS_BADGE: Record<OrderStatus, string> = {
   TO_BILL: 'bg-amber-100 text-amberB2B border-amber-200',
   BILLED: 'bg-violet-100 text-violet-800 border-violet-200',
   DISPATCHED: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+  PENDING: 'bg-amber-50 text-amber-800 border-amber-200',
 };
 
 export function getOrderStatusBadge(
@@ -26,6 +27,8 @@ export function getOrderStatusLabel(
       return 'Billed';
     case 'DISPATCHED':
       return 'Dispatched';
+    case 'PENDING':
+      return 'Pending (No Stock)';
     default:
       return status;
   }

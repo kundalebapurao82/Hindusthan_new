@@ -577,11 +577,14 @@ export function buildPartyLedgerSheet(
       }
       for (const pay of ds.payments) {
         if (pay.partyId === p.id) {
+          const adj = pay.adjustedLabel && pay.adjustedLabel !== 'On-Account / Advance'
+            ? ` — Adj: ${pay.adjustedLabel}`
+            : ' — On-Account / Advance';
           entries.push({
             dt: pay.paidAt,
             type: 'Receipt',
-            no: pay.againstInvoiceNo,
-            particulars: `${pay.mode}${pay.reference ? ` (${pay.reference})` : ''}`,
+            no: pay.receiptNo || pay.againstInvoiceNo,
+            particulars: `Received via ${pay.mode}${pay.reference ? ` (UTR: ${pay.reference})` : ''}${adj}`,
             drP: 0,
             crP: pay.amountP,
           });
@@ -815,7 +818,7 @@ export function buildDayBookSheet(
       dt: p.paidAt,
       vCode: 'RECEIPT',
       vType: 'Receipt',
-      no: p.againstInvoiceNo,
+      no: p.receiptNo || p.againstInvoiceNo,
       part: p.partyName,
       mode: p.mode,
       drP: p.amountP,
@@ -929,7 +932,7 @@ export function buildCashOrBankBookSheet(
       entries.push({
         dt: p.paidAt,
         type: 'Receipt (In)',
-        no: p.againstInvoiceNo,
+        no: p.receiptNo || p.againstInvoiceNo,
         part: `${p.partyName} (${p.mode})`,
         drP: p.amountP,
         crP: 0,
@@ -1530,15 +1533,31 @@ export async function buildOutstandingReceivableSheet(
     safeQuery(
       () =>
         prisma.payment.findMany({
-          where: { tenant_id: ds.tenantId, paid_at: { lt: ds.period.to } },
-          select: { invoice_id: true, party_id: true, amount: true },
+          where: {
+            tenant_id: ds.tenantId,
+            paid_at: { lt: ds.period.to },
+            ...(filters.partyId ? { party_id: filters.partyId } : {}),
+          },
+          select: {
+            id: true,
+            invoice_id: true,
+            party_id: true,
+            amount: true,
+            unallocated_amount: true,
+            allocations: { select: { invoice_id: true, allocated_amount: true } },
+          },
         }),
       []
     ),
     safeQuery(
       () =>
         prisma.creditNote.findMany({
-          where: { tenant_id: ds.tenantId, status: CreditNoteStatus.ACTIVE, note_date: { lt: ds.period.to } },
+          where: {
+            tenant_id: ds.tenantId,
+            status: CreditNoteStatus.ACTIVE,
+            note_date: { lt: ds.period.to },
+            ...(filters.partyId ? { party_id: filters.partyId } : {}),
+          },
           select: { invoice_id: true, party_id: true, total_amount: true },
         }),
       []
@@ -1547,14 +1566,40 @@ export async function buildOutstandingReceivableSheet(
 
   const paidByInv = new Map<string, number>();
   const unlinkedCreditByParty = new Map<string, number>();
+  const billedByParty = new Map<string, number>();
+  const totalPaidByParty = new Map<string, number>();
+  const totalCnByParty = new Map<string, number>();
+
+  for (const inv of allInvoices) {
+    const pid = inv.order.party.id;
+    billedByParty.set(pid, (billedByParty.get(pid) ?? 0) + toPaise(inv.grand_total));
+  }
 
   for (const pay of allPayments) {
     const amtP = toPaise(pay.amount);
-    if (pay.invoice_id) paidByInv.set(pay.invoice_id, (paidByInv.get(pay.invoice_id) ?? 0) + amtP);
-    else unlinkedCreditByParty.set(pay.party_id, (unlinkedCreditByParty.get(pay.party_id) ?? 0) + amtP);
+    totalPaidByParty.set(pay.party_id, (totalPaidByParty.get(pay.party_id) ?? 0) + amtP);
+    const rawAllocs = (pay as { allocations?: Array<{ invoice_id: string; allocated_amount: unknown }> }).allocations;
+    if (rawAllocs && rawAllocs.length > 0) {
+      let allocSumP = 0;
+      for (const a of rawAllocs) {
+        const ap = toPaise(a.allocated_amount);
+        allocSumP += ap;
+        paidByInv.set(a.invoice_id, (paidByInv.get(a.invoice_id) ?? 0) + ap);
+      }
+      const leftover = amtP - allocSumP;
+      if (leftover > 0) {
+        unlinkedCreditByParty.set(pay.party_id, (unlinkedCreditByParty.get(pay.party_id) ?? 0) + leftover);
+      }
+    } else if (pay.invoice_id) {
+      paidByInv.set(pay.invoice_id, (paidByInv.get(pay.invoice_id) ?? 0) + amtP);
+    } else {
+      unlinkedCreditByParty.set(pay.party_id, (unlinkedCreditByParty.get(pay.party_id) ?? 0) + amtP);
+    }
   }
+
   for (const cn of allActiveCns) {
     const amtP = toPaise(cn.total_amount);
+    totalCnByParty.set(cn.party_id, (totalCnByParty.get(cn.party_id) ?? 0) + amtP);
     if (cn.invoice_id) paidByInv.set(cn.invoice_id, (paidByInv.get(cn.invoice_id) ?? 0) + amtP);
     else unlinkedCreditByParty.set(cn.party_id, (unlinkedCreditByParty.get(cn.party_id) ?? 0) + amtP);
   }
@@ -1563,6 +1608,7 @@ export async function buildOutstandingReceivableSheet(
   const asOfMs = istMidnightFromYmd(ds.period.toDate);
   const rows: Array<Record<string, string | number>> = [];
   let billTotP = 0, paidTotP = 0, dueTotP = 0, b0P = 0, b31P = 0, b61P = 0, b91P = 0;
+  const openDueByParty = new Map<string, number>();
 
   for (const inv of allInvoices) {
     const billP = toPaise(inv.grand_total);
@@ -1577,8 +1623,11 @@ export async function buildOutstandingReceivableSheet(
     const balP = Math.max(0, billP - settledP);
     if (balP <= 0) continue;
 
+    const pid = inv.order.party.id;
+    openDueByParty.set(pid, (openDueByParty.get(pid) ?? 0) + balP);
+
     const ageDays = Math.max(0, Math.round((asOfMs - istMidnightOfDate(inv.created_at)) / 86_400_000));
-    const pMeta = partyMap.get(inv.order.party.id);
+    const pMeta = partyMap.get(pid);
     billTotP += billP;
     paidTotP += settledP;
     dueTotP += balP;
@@ -1602,6 +1651,48 @@ export async function buildOutstandingReceivableSheet(
       Bucket_31_60: toRupees(c31),
       Bucket_61_90: toRupees(c61),
       Bucket_90_Plus: toRupees(c91),
+    });
+  }
+
+  // Reconcile any Opening Balance (Dr/Cr) or On-Account Advance Credit so
+  // SUM(Outstanding Receivable) === Party-Wise Ledger Closing Balance to exact ₹0.00!
+  const targetPartyIds = filters.partyId
+    ? ext.parties.filter((p) => p.id === filters.partyId)
+    : ext.parties;
+  const asOfDateFormatted = formatPresetDate(new Date(ds.period.to.getTime() - 1), ds.preset);
+
+  for (const p of targetPartyIds) {
+    let openP = toPaise(p.opening_balance);
+    if ((p.opening_balance_type || 'DR').toUpperCase() === 'CR') openP = -openP;
+    const ledgerClosingP =
+      openP +
+      (billedByParty.get(p.id) ?? 0) -
+      (totalCnByParty.get(p.id) ?? 0) -
+      (totalPaidByParty.get(p.id) ?? 0);
+    const openBillsP = openDueByParty.get(p.id) ?? 0;
+    const adjustmentP = ledgerClosingP - openBillsP;
+    if (adjustmentP === 0) continue;
+
+    const adjBillP = adjustmentP > 0 ? adjustmentP : 0;
+    const adjPaidP = adjustmentP < 0 ? Math.abs(adjustmentP) : 0;
+    billTotP += adjBillP;
+    paidTotP += adjPaidP;
+    dueTotP += adjustmentP;
+    b0P += adjustmentP;
+
+    rows.push({
+      Invoice_No: adjustmentP > 0 ? 'Opening Balance (On-Account)' : 'On-Account Advance',
+      Date: asOfDateFormatted,
+      Party_Name: p.firm_name,
+      City: p.city || '',
+      Bill_Amt: toRupees(adjBillP),
+      Paid_Amt: toRupees(adjPaidP),
+      Balance_Due: toRupees(adjustmentP),
+      Due_Days: 0,
+      Bucket_0_30: toRupees(adjustmentP),
+      Bucket_31_60: 0,
+      Bucket_61_90: 0,
+      Bucket_90_Plus: 0,
     });
   }
 
@@ -2590,6 +2681,11 @@ export async function generateCollectionReminderPdf(
     }),
     prisma.payment.findMany({
       where: { tenant_id: tenantId, party_id: partyId, paid_at: { lt: period.to } },
+      select: {
+        invoice_id: true,
+        amount: true,
+        allocations: { select: { invoice_id: true, allocated_amount: true } },
+      },
     }),
     prisma.creditNote.findMany({
       where: { tenant_id: tenantId, party_id: partyId, status: CreditNoteStatus.ACTIVE, note_date: { lt: period.to } },
@@ -2600,8 +2696,21 @@ export async function generateCollectionReminderPdf(
   const settledByInv = new Map<string, number>();
   let onAccountP = 0;
   for (const p of payments) {
-    if (p.invoice_id) settledByInv.set(p.invoice_id, (settledByInv.get(p.invoice_id) ?? 0) + toPaise(p.amount));
-    else onAccountP += toPaise(p.amount);
+    const rawAllocs = (p as { allocations?: Array<{ invoice_id: string; allocated_amount: unknown }> }).allocations;
+    if (rawAllocs && rawAllocs.length > 0) {
+      let allocSumP = 0;
+      for (const a of rawAllocs) {
+        const ap = toPaise(a.allocated_amount);
+        allocSumP += ap;
+        settledByInv.set(a.invoice_id, (settledByInv.get(a.invoice_id) ?? 0) + ap);
+      }
+      const leftover = toPaise(p.amount) - allocSumP;
+      if (leftover > 0) onAccountP += leftover;
+    } else if (p.invoice_id) {
+      settledByInv.set(p.invoice_id, (settledByInv.get(p.invoice_id) ?? 0) + toPaise(p.amount));
+    } else {
+      onAccountP += toPaise(p.amount);
+    }
   }
   for (const c of cns) {
     if (c.invoice_id) settledByInv.set(c.invoice_id, (settledByInv.get(c.invoice_id) ?? 0) + toPaise(c.total_amount));

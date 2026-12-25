@@ -28,6 +28,7 @@ enum OrderStatus {
   TO_BILL
   BILLED
   DISPATCHED
+  PENDING
 }
 
 enum TaxType {
@@ -78,6 +79,7 @@ model Tenant {
   sales_invoices      SalesInvoice[]
   sales_invoice_items SalesInvoiceItem[]
   payments            Payment[]
+  payment_allocations PaymentAllocation[]
   credit_notes        CreditNote[]
   credit_note_items   CreditNoteItem[]
   role_permissions       RolePermission[]
@@ -218,6 +220,8 @@ model ShopSettings {
   credit_note_seq        Int      @default(1)
   debit_note_prefix      String   @default("DN")
   debit_note_seq         Int      @default(1)
+  receipt_prefix         String   @default("RCPT")
+  receipt_seq            Int      @default(0)
   opening_cash_balance   Decimal  @default(0) @db.Decimal(12, 2)
   opening_bank_balance   Decimal  @default(0) @db.Decimal(12, 2)
   accounting_config_json Json?
@@ -433,9 +437,10 @@ model SalesInvoice {
 
   tenant       Tenant             @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
   order        Order              @relation(fields: [order_id], references: [id])
-  items        SalesInvoiceItem[]
-  payments     Payment[]
-  credit_notes CreditNote[]
+  items               SalesInvoiceItem[]
+  payments            Payment[]
+  payment_allocations PaymentAllocation[]
+  credit_notes        CreditNote[]
 
   @@unique([tenant_id, invoice_no])
   @@index([tenant_id])
@@ -487,28 +492,50 @@ model SalesInvoiceItem {
 }
 
 model Payment {
-  id         String   @id @default(uuid())
-  tenant_id  String
-  invoice_id String?
-  party_id   String
-  amount     Decimal  @db.Decimal(12, 2)
-  mode       String
-  reference  String?
-  notes      String?
-  paid_at    DateTime @default(now())
-  created_by String
-  created_at DateTime @default(now())
+  id                 String   @id @default(uuid())
+  tenant_id          String
+  receipt_no         String?
+  invoice_id         String?
+  party_id           String
+  amount             Decimal  @db.Decimal(12, 2)
+  unallocated_amount Decimal  @default(0) @db.Decimal(12, 2)
+  mode               String
+  reference          String?
+  notes              String?
+  paid_at            DateTime @default(now())
+  created_by         String
+  created_at         DateTime @default(now())
 
-  tenant  Tenant        @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
-  invoice SalesInvoice? @relation(fields: [invoice_id], references: [id])
-  party   Party         @relation(fields: [party_id], references: [id])
-  creator User          @relation("RecordedPayments", fields: [created_by], references: [id])
+  tenant      Tenant              @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  invoice     SalesInvoice?       @relation(fields: [invoice_id], references: [id])
+  party       Party               @relation(fields: [party_id], references: [id])
+  creator     User                @relation("RecordedPayments", fields: [created_by], references: [id])
+  allocations PaymentAllocation[]
 
   @@index([tenant_id])
+  @@index([tenant_id, receipt_no])
   @@index([invoice_id])
   @@index([party_id, paid_at])
   @@index([paid_at])
   @@map("payments")
+}
+
+model PaymentAllocation {
+  id               String   @id @default(uuid())
+  tenant_id        String
+  payment_id       String
+  invoice_id       String
+  allocated_amount Decimal  @db.Decimal(12, 2)
+  created_at       DateTime @default(now())
+
+  tenant  Tenant       @relation(fields: [tenant_id], references: [id], onDelete: Cascade)
+  payment Payment      @relation(fields: [payment_id], references: [id], onDelete: Cascade)
+  invoice SalesInvoice @relation(fields: [invoice_id], references: [id], onDelete: Cascade)
+
+  @@index([tenant_id])
+  @@index([payment_id])
+  @@index([invoice_id])
+  @@map("payment_allocations")
 }
 
 model CreditNote {

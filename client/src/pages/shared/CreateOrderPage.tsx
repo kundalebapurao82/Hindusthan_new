@@ -101,25 +101,33 @@ export function CreateOrderPage() {
   });
 
   const createOrderMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<{ order: { id: string; order_number: string } }>('/api/orders', {
+    mutationFn: (sendAllToPending: boolean = false) =>
+      apiFetch<{ order: { id: string; order_number: string; status: string } }>('/api/orders', {
         method: 'POST',
         body: JSON.stringify({
           party_id: selectedPartyId,
           order_type: orderType,
+          send_all_to_pending: sendAllToPending,
           items: draftLines.map((l) => ({
             variant_id: l.variant_id,
             ordered_packs: l.ordered_packs,
           })),
         }),
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, sendAllToPending) => {
       setErrorMsg(null);
       setDraftLines([]);
       void queryClient.invalidateQueries({ queryKey: ['fulfillment-orders'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
       void queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      navigate(`${basePath}/orders?status=TO_BILL&open=${res.order.id}`);
+      if (sendAllToPending) {
+        void queryClient.invalidateQueries({ queryKey: ['master-pending'] });
+        void queryClient.invalidateQueries({ queryKey: ['fulfillment-pending'] });
+        void queryClient.invalidateQueries({ queryKey: ['pending-items-count'] });
+        navigate(`${basePath}/orders?status=PENDING_QUEUE&tab=sheet`);
+      } else {
+        navigate(`${basePath}/orders?status=TO_BILL&open=${res.order.id}`);
+      }
     },
     onError: (err) => {
       setErrorMsg(err instanceof ApiError ? err.message : 'Unable to save order');
@@ -222,6 +230,8 @@ export function CreateOrderPage() {
 
   const totalDraftPacks = draftLines.reduce((s, l) => s + l.ordered_packs, 0);
   const totalDraftPcs = draftLines.reduce((s, l) => s + l.ordered_packs * l.pieces_per_pack, 0);
+  const allOutOfStock =
+    draftLines.length > 0 && draftLines.every((l) => (l.stock_packs ?? 0) === 0);
 
   return (
     <div className="space-y-4">
@@ -575,18 +585,41 @@ export function CreateOrderPage() {
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={
-              createOrderMutation.isPending || !selectedPartyId || draftLines.length === 0
-            }
-            onClick={() => createOrderMutation.mutate()}
-            className="w-full py-3 px-4 rounded-xl bg-amberB2B hover:bg-amberB2B-dark disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold shadow-xs transition-colors cursor-pointer"
-          >
-            {createOrderMutation.isPending
-              ? 'Saving Order...'
-              : 'Save Order (Ready to Bill)'}
-          </button>
+          {allOutOfStock && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 font-medium">
+              All selected items are currently out of stock. You can save and send them straight to
+              Master Pending without creating a GST bill.
+            </div>
+          )}
+
+          <div className="space-y-2">
+            {allOutOfStock && (
+              <button
+                type="button"
+                disabled={
+                  createOrderMutation.isPending || !selectedPartyId || draftLines.length === 0
+                }
+                onClick={() => createOrderMutation.mutate(true)}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold shadow-xs transition-colors cursor-pointer"
+              >
+                {createOrderMutation.isPending
+                  ? 'Sending to Pending...'
+                  : 'Save & Send All to Pending'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={
+                createOrderMutation.isPending || !selectedPartyId || draftLines.length === 0
+              }
+              onClick={() => createOrderMutation.mutate(false)}
+              className="w-full py-3 px-4 rounded-xl bg-amberB2B hover:bg-amberB2B-dark disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold shadow-xs transition-colors cursor-pointer"
+            >
+              {createOrderMutation.isPending
+                ? 'Saving Order...'
+                : 'Save Order (Ready to Bill)'}
+            </button>
+          </div>
         </aside>
       </div>
 

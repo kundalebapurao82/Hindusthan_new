@@ -29,15 +29,22 @@ export function BalanceBadge({ balance }: { balance: InvoiceBalance | null | und
 
 const MODES = [
   ['CASH', 'Cash'],
-  ['UPI', 'UPI'],
-  ['BANK_TRANSFER', 'Bank Transfer'],
+  ['UPI', 'UPI / Online'],
+  ['NET_BANKING', 'Net Banking / NEFT / RTGS'],
   ['CHEQUE', 'Cheque'],
-  ['CARD', 'Card'],
-  ['OTHER', 'Other'],
 ] as const;
 
 interface PaymentsResponse {
-  payments: Array<{ id: string; amount: number; mode: string; reference: string | null; paid_at: string; recorded_by?: string }>;
+  payments: Array<{
+    id: string;
+    receipt_no?: string | null;
+    is_lump_sum?: boolean;
+    amount: number;
+    mode: string;
+    reference: string | null;
+    paid_at: string;
+    recorded_by?: string;
+  }>;
   balance: InvoiceBalance | null;
 }
 
@@ -69,6 +76,10 @@ export function RecordPaymentModal({ invoice, onClose }: { invoice: { id: string
       setMsg({ type: 'success', text: 'Payment recorded.' });
       void queryClient.invalidateQueries({ queryKey: ['invoice-payments', invoice?.id] });
       void queryClient.invalidateQueries({ queryKey: ['sales-invoices'] });
+      void queryClient.invalidateQueries({ queryKey: ['party-payment-summaries'] });
+      void queryClient.invalidateQueries({ queryKey: ['party-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['accounting-overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['accounting-preview'] });
     },
     onError: (err) => setMsg({ type: 'error', text: err instanceof ApiError ? err.message : 'Could not record payment' }),
   });
@@ -113,10 +124,20 @@ export function RecordPaymentModal({ invoice, onClose }: { invoice: { id: string
           {data && data.payments.length > 0 && (
             <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
               {data.payments.map((p) => (
-                <li key={p.id} className="flex justify-between gap-2 px-3 py-1.5">
+                <li key={p.id} className="flex justify-between gap-2 px-3 py-1.5 items-center">
                   <span>
+                    {p.receipt_no ? (
+                      <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 mr-1.5">
+                        {p.receipt_no}
+                      </span>
+                    ) : null}
                     {formatIstDateTime(p.paid_at)} • {p.mode.replace('_', ' ')}
                     {p.reference ? ` • ${p.reference}` : ''}
+                    {p.is_lump_sum ? (
+                      <span className="ml-1.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                        Lump-sum
+                      </span>
+                    ) : null}
                   </span>
                   <span className="font-semibold tabular-nums">{fmtInr(p.amount)}</span>
                 </li>

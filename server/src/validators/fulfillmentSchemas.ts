@@ -8,10 +8,24 @@ export const createOrderItemSchema = z.object({
 export const createOrderSchema = z.object({
   party_id: z.string().uuid('Valid Party (Retailer) is required'),
   order_type: z.enum(['FRESH', 'ADDITIONAL']).default('FRESH'),
+  send_all_to_pending: z.boolean().optional().default(false),
   items: z
     .array(createOrderItemSchema)
     .min(1, 'Add at least one product item to create an order'),
 });
+
+export const moveOrderToPendingSchema = z
+  .object({
+    lines: z
+      .array(
+        z.object({
+          variant_id: z.string().trim().min(1, 'Variant ID is required'),
+          ordered_packs: z.coerce.number().int().min(0, 'Packs cannot be negative'),
+        })
+      )
+      .optional(),
+  })
+  .optional();
 
 export const dispatchOrderSchema = z.object({
   shipping_date: z

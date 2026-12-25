@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, FileText, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, FileText, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api';
 import { evaluateBillDraftLocally } from '../lib/billingCalc';
 import { fmtInr } from '../lib/invoiceSummary';
 import { usePermission } from '../lib/permissions';
+import { useAuthStore } from '../stores/authStore';
+import { userHasAnyPermission } from '../lib/permissions';
 
 // ---------- API shapes (server/src/services/billingService.ts) ----------
 
@@ -313,6 +315,8 @@ interface BillEditorProps {
   /** Product rows as currently edited on the order screen */
   lines: BillDraftLine[];
   onFinalized: (res: BillFinalizedResult) => void;
+  /** Called after an all-out-of-stock order is moved directly to Master Pending */
+  onMovedToPending?: (res: { pendingCount: number; totalPendingPacks: number; orderNumber: string }) => void;
   /** Called after a reset so the order screen reloads its rows */
   onReset?: () => void;
 }
@@ -323,9 +327,23 @@ interface BillEditorProps {
  * locally with the exact server engine for instant feedback; the server re-prices authoritatively on
  * draft save and finalize, and the bill can only be finalized after the full summary is reviewed.
  */
-export function BillEditor({ orderId, workspace: ws, extraItems = [], lines, onFinalized, onReset }: BillEditorProps) {
+export function BillEditor({
+  orderId,
+  workspace: ws,
+  extraItems = [],
+  lines,
+  onFinalized,
+  onMovedToPending,
+  onReset,
+}: BillEditorProps) {
   const queryClient = useQueryClient();
+  const user = useAuthStore((s) => s.user);
   const canFinalize = usePermission('billing.finalize');
+  const canMoveToPending = userHasAnyPermission(user, [
+    'orders.process',
+    'billing.finalize',
+    'pending.manage',
+  ]);
 
   const [form, setForm] = useState<FormState | null>(null);
   const [reviewed, setReviewed] = useState(false);
@@ -421,9 +439,48 @@ export function BillEditor({ orderId, workspace: ws, extraItems = [], lines, onF
     },
   });
 
+  const moveToPendingMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{ order: { order_number: string }; pendingCount: number; totalPendingPacks: number }>(
+        `/api/fulfillment/orders/${orderId}/move-to-pending`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            lines: lines.map((l) => ({
+              variant_id: l.variant_id,
+              ordered_packs: Math.max(0, Math.floor(l.ordered_packs ?? 0)),
+            })),
+          }),
+        }
+      ),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['fulfillment-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['master-pending'] });
+      void queryClient.invalidateQueries({ queryKey: ['fulfillment-pending'] });
+      void queryClient.invalidateQueries({ queryKey: ['pending-items-count'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      void queryClient.removeQueries({ queryKey: ['bill-workspace', orderId] });
+      onMovedToPending?.({
+        pendingCount: res.pendingCount,
+        totalPendingPacks: res.totalPendingPacks,
+        orderNumber: res.order.order_number,
+      });
+    },
+    onError: (err) => {
+      setNotice({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : 'Could not move order to Master Pending',
+      });
+    },
+  });
+
   if (!form || !built) {
     return <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-4 py-6 text-center">Loading bill editor…</div>;
   }
+
+  const totalBilledPacks = lines.reduce((sum, l) => sum + (Number(l.packs) || 0), 0);
+  const totalOrderedPacks = lines.reduce((sum, l) => sum + (Number(l.ordered_packs) || 0), 0);
+  const isZeroBilled = totalBilledPacks === 0;
 
   const s = evaluation?.summary;
   const serverErrors = evaluation?.errors ?? [];
@@ -487,6 +544,37 @@ export function BillEditor({ orderId, workspace: ws, extraItems = [], lines, onF
           }`}
         >
           {notice.text}
+        </div>
+      )}
+
+      {isZeroBilled && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-900">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-bold">Zero Billed Packs — No GST Invoice Required</p>
+              <p className="text-amber-800">
+                No items are being billed (0 stock / 0 billed packs). You can move all ordered items
+                directly to Master Pending without generating a GST bill.
+              </p>
+            </div>
+          </div>
+          {canMoveToPending && (
+            <button
+              type="button"
+              disabled={totalOrderedPacks === 0 || moveToPendingMutation.isPending}
+              onClick={() => {
+                setNotice(null);
+                moveToPendingMutation.mutate();
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-50 text-white text-xs font-bold shrink-0 shadow-xs transition-colors"
+            >
+              <Clock className="w-4 h-4" />
+              {moveToPendingMutation.isPending
+                ? 'Moving to Pending...'
+                : 'Send All to Pending (No Bill)'}
+            </button>
+          )}
         </div>
       )}
 

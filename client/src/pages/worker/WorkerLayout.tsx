@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileText,
   Home,
+  IndianRupee,
   LineChart as LineChartIcon,
   PackagePlus,
   PlusSquare,
@@ -38,6 +39,13 @@ const WORKER_NAV_ITEMS: readonly SidebarNavItem[] = [
     icon: FileText,
     group: 'DAILY COUNTER',
     anyOf: ['invoices.view'],
+  },
+  {
+    to: '/worker/payments',
+    label: 'Party Payments',
+    icon: IndianRupee,
+    group: 'DAILY COUNTER',
+    anyOf: ['payments.view'],
   },
   {
     to: '/worker/credit-notes',

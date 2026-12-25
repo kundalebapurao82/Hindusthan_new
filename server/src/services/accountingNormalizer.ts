@@ -306,8 +306,12 @@ export interface NormalizedCreditNoteRecord {
 
 export interface NormalizedPaymentRecord {
   id: string;
+  receiptNo: string;
   invoiceId: string | null;
   againstInvoiceNo: string;
+  adjustedLabel: string;
+  unallocatedAmountP: number;
+  allocations: Array<{ invoiceId: string; invoiceNo: string; allocatedAmountP: number }>;
   partyId: string;
   partyName: string;
   partyGstin: string;
@@ -1267,6 +1271,14 @@ export async function loadAccountingDataset(
       include: {
         party: { select: { id: true, firm_name: true, gstin: true, state: true } },
         invoice: { select: { invoice_no: true } },
+        allocations: {
+          orderBy: { created_at: 'asc' },
+          select: {
+            invoice_id: true,
+            allocated_amount: true,
+            invoice: { select: { invoice_no: true } },
+          },
+        },
       },
     }),
   ]);
@@ -1321,21 +1333,61 @@ export async function loadAccountingDataset(
     ...creditNotes.map((c) => c.partyId),
   ]);
 
-  let payments: NormalizedPaymentRecord[] = rawPayments.map((p) => ({
-    id: p.id,
-    invoiceId: p.invoice_id,
-    againstInvoiceNo: p.invoice?.invoice_no ?? 'On Account',
-    partyId: p.party.id,
-    partyName: p.party.firm_name,
-    partyGstin: p.party.gstin.trim().toUpperCase(),
-    partyState: canonicalStateName(p.party.state),
-    paidAt: p.paid_at,
-    mode: p.mode,
-    cashBankLedger: p.mode.toUpperCase() === 'CASH' ? config.cashLedger : config.bankLedger,
-    amountP: toPaise(p.amount),
-    reference: p.reference ?? '',
-    notes: p.notes ?? '',
-  }));
+  let payments: NormalizedPaymentRecord[] = rawPayments.map((p) => {
+    const rawAllocations = (p as {
+      allocations?: Array<{
+        invoice_id: string;
+        allocated_amount: unknown;
+        invoice?: { invoice_no: string } | null;
+      }>;
+    }).allocations;
+    const allocations =
+      rawAllocations && rawAllocations.length > 0
+        ? rawAllocations.map((a) => ({
+            invoiceId: a.invoice_id,
+            invoiceNo: a.invoice?.invoice_no ?? '',
+            allocatedAmountP: toPaise(a.allocated_amount),
+          }))
+        : [];
+    const receiptNo = (p as { receipt_no?: string | null }).receipt_no ?? '';
+    const unallocatedAmountP = toPaise(
+      (p as { unallocated_amount?: unknown }).unallocated_amount ?? 0
+    );
+    const invNoList = allocations.map((a) => a.invoiceNo).filter(Boolean);
+    const adjustedParts = [...invNoList];
+    if (invNoList.length === 0 && p.invoice?.invoice_no) {
+      adjustedParts.push(p.invoice.invoice_no);
+    }
+    const adjustedLabel =
+      adjustedParts.length > 0
+        ? unallocatedAmountP > 0
+          ? `${adjustedParts.join(', ')} (+Adv ₹${toRupees(unallocatedAmountP).toFixed(2)})`
+          : adjustedParts.join(', ')
+        : 'On-Account / Advance';
+
+    const againstInvoiceNo =
+      invNoList.length > 0 ? invNoList.join(', ') : p.invoice?.invoice_no ?? 'On Account';
+
+    return {
+      id: p.id,
+      receiptNo,
+      invoiceId: p.invoice_id,
+      againstInvoiceNo,
+      adjustedLabel,
+      unallocatedAmountP,
+      allocations,
+      partyId: p.party.id,
+      partyName: p.party.firm_name,
+      partyGstin: p.party.gstin.trim().toUpperCase(),
+      partyState: canonicalStateName(p.party.state),
+      paidAt: p.paid_at,
+      mode: p.mode,
+      cashBankLedger: p.mode.trim().toUpperCase() === 'CASH' ? config.cashLedger : config.bankLedger,
+      amountP: toPaise(p.amount),
+      reference: p.reference ?? '',
+      notes: p.notes ?? '',
+    };
+  });
 
   if (filters.customerType !== 'ALL' || filters.supplyType !== 'ALL') {
     payments = payments.filter((p) => {

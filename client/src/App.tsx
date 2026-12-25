@@ -24,6 +24,7 @@ import { CreditNotesPage } from './pages/shared/CreditNotesPage';
 import { DebitNotesPage } from './pages/shared/DebitNotesPage';
 import { ExpensesPage } from './pages/shared/ExpensesPage';
 import { PurchasesPage } from './pages/shared/PurchasesPage';
+import { PartyPaymentsPage } from './pages/shared/PartyPaymentsPage';
 import { SalesTransactionsPage } from './pages/shared/SalesTransactionsPage';
 import { StaffHomePage } from './pages/shared/StaffHomePage';
 import { SuppliersPage } from './pages/shared/SuppliersPage';
@@ -114,6 +115,7 @@ function AppRoutes() {
         <Route path="stock" element={guard(['inventory.manage'], <AdminStockUpdatePage />)} />
         <Route path="orders" element={guard(['orders.process', 'billing.create'], <FulfillmentQueuePage />)} />
         <Route path="sales" element={guard(['invoices.view'], <SalesTransactionsPage />)} />
+        <Route path="payments" element={guard(['payments.view'], <PartyPaymentsPage />)} />
         <Route path="credit-notes" element={guard(['credit_notes.view'], <CreditNotesPage />)} />
         <Route path="purchases" element={guard(['purchases.view', 'purchases.manage'], <PurchasesPage />)} />
         <Route path="suppliers" element={guard(['suppliers.manage', 'purchases.view', 'purchases.manage'], <SuppliersPage />)} />
@@ -147,6 +149,7 @@ function AppRoutes() {
         <Route path="create-order" element={guard(['orders.process'], <CreateOrderPage />)} />
         <Route path="orders" element={guard(['orders.process', 'billing.create'], <FulfillmentQueuePage />)} />
         <Route path="sales" element={guard(['invoices.view'], <SalesTransactionsPage />)} />
+        <Route path="payments" element={guard(['payments.view'], <PartyPaymentsPage />)} />
         <Route path="credit-notes" element={guard(['credit_notes.view'], <CreditNotesPage />)} />
         <Route path="purchases" element={guard(['purchases.view', 'purchases.manage'], <PurchasesPage />)} />
         <Route path="suppliers" element={guard(['suppliers.manage', 'purchases.view', 'purchases.manage'], <SuppliersPage />)} />

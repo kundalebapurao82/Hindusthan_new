@@ -11,6 +11,7 @@ import { adminRouter } from './routes/adminRoutes';
 import { authRouter } from './routes/authRoutes';
 import { fulfillmentRouter } from './routes/fulfillmentRoutes';
 import { invoiceRouter } from './routes/invoiceRoutes';
+import { paymentRouter } from './routes/paymentRoutes';
 import { notificationRouter } from './routes/notificationRoutes';
 import { pendingRouter } from './routes/pendingRoutes';
 import { portalRouter } from './routes/portalRoutes';
@@ -84,6 +85,7 @@ export function createApp() {
   app.use('/api/fulfillment', fulfillmentRouter);
   app.use('/api/pending-items', pendingRouter);
   app.use('/api/invoices', invoiceRouter);
+  app.use('/api/payments', paymentRouter);
   app.use('/api/notifications', notificationRouter);
   app.use('/api/credit-notes', creditNoteRouter);
   app.use('/api/purchases', purchaseRouter);

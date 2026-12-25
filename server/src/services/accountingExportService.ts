@@ -440,21 +440,28 @@ export function buildCreditNotesSheet(ds: LoadedAccountingDataset): TableSheetSp
 export function buildReceiptVouchersSheet(ds: LoadedAccountingDataset): TableSheetSpec {
   const columns: ColumnMeta[] = [
     { key: 'Voucher_Type', label: 'Voucher_Type', kind: 'text' },
+    { key: 'Receipt_No', label: 'Receipt_No', kind: 'text' },
     { key: 'Receipt_Date', label: 'Receipt_Date', kind: 'text' },
     { key: 'Party_Name', label: 'Party_Name', kind: 'text' },
+    { key: 'Adjusted_Against_Bills', label: 'Adjusted_Against_Bills', kind: 'text' },
     { key: 'Against_Invoice_No', label: 'Against_Invoice_No', kind: 'text' },
     { key: 'Payment_Mode', label: 'Payment_Mode', kind: 'text' },
     { key: 'Cash_Bank_Ledger', label: 'Cash_Bank_Ledger', kind: 'text' },
     { key: 'Amount_Received', label: 'Amount_Received', kind: 'currency' },
+    { key: 'Unallocated_Advance', label: 'Unallocated_Advance', kind: 'currency' },
     { key: 'Reference_UTR_Cheque', label: 'Reference_UTR_Cheque', kind: 'text' },
     { key: 'Narration', label: 'Narration', kind: 'text' },
   ];
 
   let totalP = 0;
+  let totalAdvP = 0;
   const rows = ds.payments.map((p) => {
     totalP += p.amountP;
+    totalAdvP += p.unallocatedAmountP;
+    const adjusted = p.adjustedLabel || p.againstInvoiceNo || 'On-Account / Advance';
     const narr = [
-      p.againstInvoiceNo !== 'On Account' ? `Agst ${p.againstInvoiceNo}` : 'On Account',
+      p.receiptNo ? `Rcpt ${p.receiptNo}` : '',
+      p.againstInvoiceNo !== 'On Account' ? `Adj: ${adjusted}` : 'On-Account / Advance',
       p.reference ? `Ref: ${p.reference}` : '',
       p.notes,
     ]
@@ -462,12 +469,15 @@ export function buildReceiptVouchersSheet(ds: LoadedAccountingDataset): TableShe
       .join(' | ');
     return {
       Voucher_Type: 'Receipt',
+      Receipt_No: p.receiptNo || '-',
       Receipt_Date: formatPresetDate(p.paidAt, ds.preset),
       Party_Name: p.partyName,
+      Adjusted_Against_Bills: adjusted,
       Against_Invoice_No: p.againstInvoiceNo,
       Payment_Mode: p.mode,
       Cash_Bank_Ledger: p.cashBankLedger,
       Amount_Received: toRupees(p.amountP),
+      Unallocated_Advance: toRupees(p.unallocatedAmountP),
       Reference_UTR_Cheque: p.reference,
       Narration: narr,
     };
@@ -479,8 +489,9 @@ export function buildReceiptVouchersSheet(ds: LoadedAccountingDataset): TableShe
     rows,
     totalsRow: {
       Voucher_Type: 'GRAND TOTAL',
-      Party_Name: `${ds.payments.length} Receipts`,
+      Receipt_No: `${ds.payments.length} Receipts`,
       Amount_Received: toRupees(totalP),
+      Unallocated_Advance: toRupees(totalAdvP),
     },
   };
 }
@@ -833,7 +844,7 @@ export async function buildReconciliationSheets(
       date: p.paidAt,
       order: 3,
       voucherType: 'Receipt' as const,
-      voucherNo: p.againstInvoiceNo === 'On Account' ? p.reference || 'On Account' : p.againstInvoiceNo,
+      voucherNo: p.receiptNo || (p.againstInvoiceNo === 'On Account' ? p.reference || 'On Account' : p.againstInvoiceNo),
       taxableP: 0,
       gstP: 0,
       debitP: 0,
@@ -936,7 +947,13 @@ export async function buildReconciliationSheets(
         paid_at: { lt: ds.period.to },
         ...(filters.partyId ? { party_id: filters.partyId } : {}),
       },
-      select: { invoice_id: true, party_id: true, amount: true },
+      select: {
+        id: true,
+        invoice_id: true,
+        party_id: true,
+        amount: true,
+        allocations: { select: { invoice_id: true, allocated_amount: true } },
+      },
     }),
     prisma.creditNote.findMany({
       where: {
@@ -953,9 +970,23 @@ export async function buildReconciliationSheets(
   const unlinkedCreditByParty = new Map<string, number>();
 
   for (const p of allPaymentsToDate) {
-    const amt = toPaise(p.amount);
-    if (p.invoice_id) paidByInv.set(p.invoice_id, (paidByInv.get(p.invoice_id) ?? 0) + amt);
-    else unlinkedCreditByParty.set(p.party_id, (unlinkedCreditByParty.get(p.party_id) ?? 0) + amt);
+    const rawAllocs = (p as { allocations?: Array<{ invoice_id: string; allocated_amount: unknown }> }).allocations;
+    if (rawAllocs && rawAllocs.length > 0) {
+      let allocSumP = 0;
+      for (const a of rawAllocs) {
+        const ap = toPaise(a.allocated_amount);
+        allocSumP += ap;
+        paidByInv.set(a.invoice_id, (paidByInv.get(a.invoice_id) ?? 0) + ap);
+      }
+      const leftover = toPaise(p.amount) - allocSumP;
+      if (leftover > 0) {
+        unlinkedCreditByParty.set(p.party_id, (unlinkedCreditByParty.get(p.party_id) ?? 0) + leftover);
+      }
+    } else {
+      const amt = toPaise(p.amount);
+      if (p.invoice_id) paidByInv.set(p.invoice_id, (paidByInv.get(p.invoice_id) ?? 0) + amt);
+      else unlinkedCreditByParty.set(p.party_id, (unlinkedCreditByParty.get(p.party_id) ?? 0) + amt);
+    }
   }
   for (const c of allCreditsToDate) {
     const amt = toPaise(c.total_amount);

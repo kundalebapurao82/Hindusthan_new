@@ -3,14 +3,22 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
   Boxes,
+  Check,
   Clock,
+  Copy,
+  FileDown,
+  FileSpreadsheet,
   Layers,
   RotateCcw,
   Search,
   Store,
+  Table2,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api';
+import { fetchAuthorizedDownload, triggerBlobDownload } from '../lib/pdfDownload';
+import { useBackClose } from '../hooks/useBackClose';
 import type { OrderStatus } from '../utils/orderStatus';
 import { ProductThumbnail } from './ImageGalleryModal';
 import { CustomSelect } from './ui/CustomSelect';
@@ -51,6 +59,7 @@ export interface MasterPendingItemDto {
 export interface MasterPendingResponse {
   items: MasterPendingItemDto[];
   filters: {
+    companies?: Array<{ id: string; name: string }>;
     parties: Array<{ id: string; firmName: string; ownerName: string }>;
     products: Array<{ id: string; name: string; companyName: string }>;
     sizes: string[];
@@ -65,6 +74,56 @@ export interface MasterPendingResponse {
   };
 }
 
+interface PendingMatrixBreakdownEntry {
+  partyId: string;
+  partyName: string;
+  orderCode: string;
+  orderId: string;
+  color: string;
+  packs: number;
+  stockPacks: number;
+}
+
+interface PendingMatrixRow {
+  rowKey: string;
+  companyId: string;
+  companyName: string;
+  productId: string;
+  productName: string;
+  color: string | null;
+  piecesPerPack: number;
+  sizeTotals: Record<string, number>;
+  sizeBreakdowns: Record<string, PendingMatrixBreakdownEntry[]>;
+  totalPendingPacks: number;
+  totalPendingPieces: number;
+  partyCount: number;
+}
+
+interface MasterPendingMatrixResponse {
+  groupByColor: boolean;
+  sizes: string[];
+  rows: PendingMatrixRow[];
+  totals: {
+    columnTotals: Record<string, number>;
+    grandTotalPacks: number;
+    grandTotalPieces: number;
+    totalRows: number;
+  };
+  filters: {
+    companies: Array<{ id: string; name: string }>;
+    parties: Array<{ id: string; firmName: string; ownerName: string }>;
+    products: Array<{ id: string; name: string; companyName: string }>;
+    sizes: string[];
+  };
+}
+
+interface InspectedCell {
+  row: PendingMatrixRow;
+  size: string;
+  totalPacks: number;
+  entries: PendingMatrixBreakdownEntry[];
+}
+
 interface MasterPendingPanelProps {
   onSelectOrder: (orderId: string) => void;
   onOpenGallery: (gallery: {
@@ -74,7 +133,13 @@ interface MasterPendingPanelProps {
   }) => void;
 }
 
-type PendingTab = 'parties' | 'products';
+type PendingTab = 'parties' | 'products' | 'sheet';
+
+function parsePendingTab(raw: string | null): PendingTab {
+  if (raw === 'products') return 'products';
+  if (raw === 'sheet') return 'sheet';
+  return 'parties';
+}
 
 export function MasterPendingPanel({
   onSelectOrder,
@@ -83,18 +148,23 @@ export function MasterPendingPanel({
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlTab = searchParams.get('tab');
-  const [activeTab, setActiveTab] = useState<PendingTab>(
-    urlTab === 'products' ? 'products' : 'parties'
-  );
+  const [activeTab, setActiveTab] = useState<PendingTab>(parsePendingTab(urlTab));
 
   useEffect(() => {
-    setActiveTab(urlTab === 'products' ? 'products' : 'parties');
+    setActiveTab(parsePendingTab(urlTab));
   }, [urlTab]);
   const [search, setSearch] = useState('');
+  const [companyId, setCompanyId] = useState('');
   const [partyId, setPartyId] = useState('');
   const [productId, setProductId] = useState('');
   const [size, setSize] = useState('');
+  const [groupByColor, setGroupByColor] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'pdf' | null>(null);
+  const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
+  const [inspectedCell, setInspectedCell] = useState<InspectedCell | null>(null);
+
+  useBackClose(Boolean(inspectedCell), () => setInspectedCell(null));
 
   const queryParams = useMemo(() => {
     const params = new URLSearchParams();
@@ -106,9 +176,26 @@ export function MasterPendingPanel({
     return qs ? `?${qs}` : '';
   }, [activeTab, partyId, productId, size, search]);
 
+  const matrixQueryParams = useMemo(() => {
+    const params = new URLSearchParams();
+    if (companyId) params.set('companyId', companyId);
+    if (partyId) params.set('partyId', partyId);
+    if (search.trim()) params.set('search', search.trim());
+    if (groupByColor) params.set('groupByColor', 'true');
+    const qs = params.toString();
+    return qs ? `?${qs}` : '';
+  }, [companyId, partyId, search, groupByColor]);
+
   const pendingQuery = useQuery({
     queryKey: ['master-pending', queryParams],
     queryFn: () => apiFetch<MasterPendingResponse>(`/api/pending-items${queryParams}`),
+  });
+
+  const matrixQuery = useQuery({
+    queryKey: ['master-pending', 'matrix', matrixQueryParams],
+    enabled: activeTab === 'sheet',
+    queryFn: () =>
+      apiFetch<MasterPendingMatrixResponse>(`/api/pending-items/matrix${matrixQueryParams}`),
   });
 
   const invalidatePending = () => {
@@ -201,12 +288,14 @@ export function MasterPendingPanel({
 
   const hasActiveFilter = Boolean(
     search.trim() ||
-      size ||
-      (activeTab === 'parties' ? productId : partyId)
+      (activeTab === 'sheet'
+        ? companyId || partyId
+        : size || (activeTab === 'parties' ? productId : partyId))
   );
 
   const clearFilters = () => {
     setSearch('');
+    setCompanyId('');
     setPartyId('');
     setProductId('');
     setSize('');
@@ -216,13 +305,76 @@ export function MasterPendingPanel({
     if (next === activeTab) return;
     setActiveTab(next);
     setSearch('');
+    setCompanyId('');
     setPartyId('');
     setProductId('');
     setSize('');
     setFeedback(null);
+    setInspectedCell(null);
     const params = new URLSearchParams(searchParams);
     params.set('tab', next);
     setSearchParams(params);
+  };
+
+  const matrixData = matrixQuery.data;
+  const matrixFilterOptions = matrixData?.filters ?? {
+    companies: filterOptions.companies ?? [],
+    parties: filterOptions.parties,
+    products: filterOptions.products,
+    sizes: filterOptions.sizes,
+  };
+
+  const handleExportMatrix = async (format: 'xlsx' | 'pdf') => {
+    setExportingFormat(format);
+    setFeedback(null);
+    try {
+      const endpoint = `/api/pending-items/export/matrix.${format}${matrixQueryParams}`;
+      const { blob, filename } = await fetchAuthorizedDownload(
+        endpoint,
+        `Master_Pending_Sheet.${format}`
+      );
+      triggerBlobDownload(blob, filename);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : `Failed to export ${format.toUpperCase()}`,
+      });
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleCopyWhatsApp = async () => {
+    if (!matrixData || matrixData.rows.length === 0) return;
+    const selectedBrand = companyId
+      ? matrixFilterOptions.companies.find((c) => c.id === companyId)?.name
+      : null;
+    const lines: string[] = [
+      `*Master Pending Sheet*${selectedBrand ? ` (${selectedBrand})` : ''}`,
+      '',
+    ];
+    for (const r of matrixData.rows) {
+      const sizeParts = matrixData.sizes
+        .filter((sz) => (r.sizeTotals[sz] ?? 0) > 0)
+        .map((sz) => `${sz}(${r.sizeTotals[sz]})`);
+      const label = r.color
+        ? `${r.companyName} ${r.productName} [${r.color}]`
+        : `${r.companyName} ${r.productName}`;
+      lines.push(`${label}: ${sizeParts.join(', ')} = ${r.totalPendingPacks} packs`);
+    }
+    lines.push('');
+    lines.push(
+      `*Grand Total: ${matrixData.totals.grandTotalPacks} packs (${matrixData.totals.grandTotalPieces} pcs)*`
+    );
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedWhatsApp(true);
+      setFeedback({ type: 'ok', msg: 'Copied for WhatsApp — ready to paste to factory.' });
+      window.setTimeout(() => setCopiedWhatsApp(false), 2500);
+    } catch {
+      setFeedback({ type: 'err', msg: 'Could not copy to clipboard. Please try again.' });
+    }
   };
 
   const partyGroups = useMemo(() => {
@@ -315,8 +467,8 @@ export function MasterPendingPanel({
           </div>
         </div>
 
-        {/* 2-Button Segmented Toggle */}
-        <div className="grid grid-cols-2 sm:inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
+        {/* 3-Button Segmented Toggle */}
+        <div className="grid grid-cols-1 sm:inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0 gap-1 sm:gap-0">
           <button
             type="button"
             onClick={() => switchTab('parties')}
@@ -327,7 +479,7 @@ export function MasterPendingPanel({
             }`}
           >
             <Store className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Pending by Parties</span>
+            <span className="truncate">By Parties</span>
           </button>
           <button
             type="button"
@@ -339,89 +491,228 @@ export function MasterPendingPanel({
             }`}
           >
             <Boxes className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Pending by Products</span>
+            <span className="truncate">By Products</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab('sheet')}
+            className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold transition-colors ${
+              activeTab === 'sheet'
+                ? 'bg-navy text-white shadow-xs'
+                : 'text-slate-600 hover:text-navy'
+            }`}
+          >
+            <Table2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Pending Sheet (Size Matrix)</span>
           </button>
         </div>
       </div>
 
-      {/* Tab-Specific Filter Bar (Mobile-First, Zero Overflow) */}
-      <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
-          <div className="relative lg:col-span-5">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder={
-                activeTab === 'parties'
-                  ? 'Search party, owner, product, or order...'
-                  : 'Search product, company, or order...'
-              }
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-navy"
-            />
-          </div>
+      {/* Tab-Specific Filter Bar */}
+      {activeTab === 'sheet' ? (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
+            <div className="relative lg:col-span-4">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search brand, product, color, party..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-navy"
+              />
+            </div>
 
-          <div className="lg:col-span-4">
-            {activeTab === 'parties' ? (
+            <div className="lg:col-span-3">
               <CustomSelect
-                ariaLabel="Filter by product"
-                label="Filter by Product"
-                value={productId}
-                onChange={setProductId}
+                ariaLabel="Filter by brand or company"
+                label="Brand / Company"
+                value={companyId}
+                onChange={setCompanyId}
+                searchable
                 options={[
-                  { value: '', label: 'All Products' },
-                  ...filterOptions.products.map((p) => ({
-                    value: p.id,
-                    label: `${p.companyName} — ${p.name}`,
+                  { value: '', label: 'All Brands / Companies' },
+                  ...matrixFilterOptions.companies.map((c) => ({
+                    value: c.id,
+                    label: c.name,
                   })),
                 ]}
               />
-            ) : (
+            </div>
+
+            <div className={hasActiveFilter ? 'lg:col-span-3' : 'lg:col-span-5'}>
               <CustomSelect
                 ariaLabel="Filter by party"
-                label="Filter by Party"
+                label="Party"
                 value={partyId}
                 onChange={setPartyId}
+                searchable
                 options={[
                   { value: '', label: 'All Parties' },
-                  ...filterOptions.parties.map((r) => ({
+                  ...matrixFilterOptions.parties.map((r) => ({
                     value: r.id,
                     label: `${r.firmName}${r.ownerName ? ` (${r.ownerName})` : ''}`,
                   })),
                 ]}
               />
+            </div>
+
+            {hasActiveFilter && (
+              <div className="lg:col-span-2">
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-navy"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset</span>
+                </button>
+              </div>
             )}
           </div>
 
-          <div className={hasActiveFilter ? 'lg:col-span-2' : 'lg:col-span-3'}>
-            <CustomSelect
-              ariaLabel="Filter by size"
-              label="Filter by Size"
-              value={size}
-              onChange={setSize}
-              options={[
-                { value: '', label: 'All Sizes' },
-                ...filterOptions.sizes.map((sz) => ({ value: sz, label: sz })),
-              ]}
-            />
-          </div>
-
-          {hasActiveFilter && (
-            <div className="lg:col-span-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
+            {/* View Toggle Pill */}
+            <div className="inline-flex bg-white p-0.5 rounded-lg border border-slate-200">
               <button
                 type="button"
-                onClick={clearFilters}
-                className="w-full min-h-[40px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-navy"
-                title="Clear filters"
+                onClick={() => setGroupByColor(false)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  !groupByColor
+                    ? 'bg-[#1E3A5F] text-white'
+                    : 'text-slate-600 hover:text-navy'
+                }`}
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span className="lg:hidden">Clear Filters</span>
+                Product-Wise
+              </button>
+              <button
+                type="button"
+                onClick={() => setGroupByColor(true)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  groupByColor
+                    ? 'bg-[#1E3A5F] text-white'
+                    : 'text-slate-600 hover:text-navy'
+                }`}
+              >
+                Product + Color
               </button>
             </div>
-          )}
+
+            {/* Right-Aligned Action Buttons */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!matrixData || matrixData.rows.length === 0}
+                onClick={handleCopyWhatsApp}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold disabled:opacity-50 transition-colors"
+              >
+                {copiedWhatsApp ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedWhatsApp ? 'Copied!' : 'WhatsApp Copy'}
+              </button>
+              <button
+                type="button"
+                disabled={exportingFormat !== null || !matrixData || matrixData.rows.length === 0}
+                onClick={() => void handleExportMatrix('xlsx')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[#1E3A5F] text-xs font-semibold disabled:opacity-50 transition-colors"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                {exportingFormat === 'xlsx' ? 'Exporting...' : 'Excel (.xlsx)'}
+              </button>
+              <button
+                type="button"
+                disabled={exportingFormat !== null || !matrixData || matrixData.rows.length === 0}
+                onClick={() => void handleExportMatrix('pdf')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold disabled:opacity-50 transition-colors"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                {exportingFormat === 'pdf' ? 'Generating...' : 'Print / PDF'}
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
+            <div className="relative lg:col-span-5">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder={
+                  activeTab === 'parties'
+                    ? 'Search party, owner, product, or order...'
+                    : 'Search product, company, or order...'
+                }
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-navy"
+              />
+            </div>
+
+            <div className="lg:col-span-4">
+              {activeTab === 'parties' ? (
+                <CustomSelect
+                  ariaLabel="Filter by product"
+                  label="Filter by Product"
+                  value={productId}
+                  onChange={setProductId}
+                  options={[
+                    { value: '', label: 'All Products' },
+                    ...filterOptions.products.map((p) => ({
+                      value: p.id,
+                      label: `${p.companyName} — ${p.name}`,
+                    })),
+                  ]}
+                />
+              ) : (
+                <CustomSelect
+                  ariaLabel="Filter by party"
+                  label="Filter by Party"
+                  value={partyId}
+                  onChange={setPartyId}
+                  options={[
+                    { value: '', label: 'All Parties' },
+                    ...filterOptions.parties.map((r) => ({
+                      value: r.id,
+                      label: `${r.firmName}${r.ownerName ? ` (${r.ownerName})` : ''}`,
+                    })),
+                  ]}
+                />
+              )}
+            </div>
+
+            <div className={hasActiveFilter ? 'lg:col-span-2' : 'lg:col-span-3'}>
+              <CustomSelect
+                ariaLabel="Filter by size"
+                label="Filter by Size"
+                value={size}
+                onChange={setSize}
+                options={[
+                  { value: '', label: 'All Sizes' },
+                  ...filterOptions.sizes.map((sz) => ({ value: sz, label: sz })),
+                ]}
+              />
+            </div>
+
+            {hasActiveFilter && (
+              <div className="lg:col-span-1">
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-navy"
+                  title="Clear filters"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="lg:hidden">Clear Filters</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -435,7 +726,154 @@ export function MasterPendingPanel({
         </div>
       )}
 
-      {pendingQuery.isLoading ? (
+      {activeTab === 'sheet' ? (
+        matrixQuery.isLoading ? (
+          <div className="py-10 text-center text-sm text-slate-500">
+            Building size matrix...
+          </div>
+        ) : !matrixData || matrixData.rows.length === 0 ? (
+          <div className="py-10 text-center space-y-1.5 border border-dashed border-slate-300 rounded-xl bg-slate-50">
+            <Table2 className="w-7 h-7 text-slate-400 mx-auto" />
+            <div className="text-sm font-semibold text-navy">
+              {hasActiveFilter
+                ? 'No pending items match your filters.'
+                : 'No pending items in the queue.'}
+            </div>
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="text-xs font-semibold text-amberB2B hover:underline"
+              >
+                Clear Filters
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs sm:text-[13px]">
+                <thead>
+                  <tr className="bg-[#1E3A5F] text-white">
+                    <th className="sticky left-0 z-20 bg-[#1E3A5F] text-left px-3 py-2.5 font-bold whitespace-nowrap min-w-[180px] border-r border-white/15">
+                      Brand / Product
+                    </th>
+                    {matrixData.groupByColor && (
+                      <th className="sticky left-[180px] z-20 bg-[#1E3A5F] text-left px-3 py-2.5 font-bold whitespace-nowrap min-w-[100px] border-r border-white/15">
+                        Color
+                      </th>
+                    )}
+                    {matrixData.sizes.map((sz) => (
+                      <th
+                        key={sz}
+                        className="px-2.5 py-2.5 text-center font-bold whitespace-nowrap min-w-[56px] border-r border-white/10"
+                      >
+                        {sz}
+                      </th>
+                    ))}
+                    <th className="px-3 py-2.5 text-right font-bold whitespace-nowrap bg-[#172E4D] border-l border-white/20">
+                      Total Packs
+                    </th>
+                    <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap bg-[#172E4D] text-white/85">
+                      Total Pcs
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {matrixData.rows.map((row, idx) => {
+                    const rowBg = idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white';
+                    return (
+                      <tr key={row.rowKey} className={`${rowBg} hover:bg-indigo-50/30 transition-colors`}>
+                        <td
+                          className={`sticky left-0 z-10 ${rowBg} px-3 py-2.5 border-r border-slate-200 align-middle`}
+                        >
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-amberB2B leading-tight">
+                            {row.companyName}
+                          </div>
+                          <div className="font-semibold text-navy leading-snug">
+                            {row.productName}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {row.partyCount} part{row.partyCount === 1 ? 'y' : 'ies'} • {row.piecesPerPack} pcs/pkt
+                          </div>
+                        </td>
+                        {matrixData.groupByColor && (
+                          <td
+                            className={`sticky left-[180px] z-10 ${rowBg} px-3 py-2.5 font-medium text-slate-700 border-r border-slate-200 whitespace-nowrap`}
+                          >
+                            {row.color ?? '—'}
+                          </td>
+                        )}
+                        {matrixData.sizes.map((sz) => {
+                          const packs = row.sizeTotals[sz] ?? 0;
+                          const entries = row.sizeBreakdowns[sz] ?? [];
+                          return (
+                            <td
+                              key={sz}
+                              className="px-1.5 py-2 text-center border-r border-slate-100 whitespace-nowrap"
+                            >
+                              {packs > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setInspectedCell({
+                                      row,
+                                      size: sz,
+                                      totalPacks: packs,
+                                      entries,
+                                    })
+                                  }
+                                  title="Click to see party & order breakdown"
+                                  className="min-w-[36px] px-2 py-1 rounded-md tabular-nums font-semibold text-[#1E3A5F] bg-indigo-50/70 hover:bg-indigo-100 transition-colors"
+                                >
+                                  {packs}
+                                </button>
+                              ) : (
+                                <span className="text-slate-300 select-none">—</span>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td className="px-3 py-2.5 text-right font-bold text-[#1E3A5F] bg-indigo-50/50 tabular-nums whitespace-nowrap border-l border-slate-200">
+                          {row.totalPendingPacks}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-500 tabular-nums whitespace-nowrap">
+                          {row.totalPendingPieces}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-100 border-t-2 border-[#1E3A5F] font-bold text-[#1E3A5F]">
+                    <td className="sticky left-0 z-10 bg-slate-100 px-3 py-2.5 border-r border-slate-200 whitespace-nowrap">
+                      Grand Total ({matrixData.totals.totalRows} row
+                      {matrixData.totals.totalRows === 1 ? '' : 's'})
+                    </td>
+                    {matrixData.groupByColor && (
+                      <td className="sticky left-[180px] z-10 bg-slate-100 px-3 py-2.5 border-r border-slate-200" />
+                    )}
+                    {matrixData.sizes.map((sz) => (
+                      <td
+                        key={sz}
+                        className="px-2 py-2.5 text-center tabular-nums border-r border-slate-200 whitespace-nowrap"
+                      >
+                        {matrixData.totals.columnTotals[sz] ?? 0}
+                      </td>
+                    ))}
+                    <td className="px-3 py-2.5 text-right tabular-nums bg-indigo-100/80 border-l border-slate-300 whitespace-nowrap">
+                      {matrixData.totals.grandTotalPacks}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-slate-600 whitespace-nowrap">
+                      {matrixData.totals.grandTotalPieces}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        )
+      ) : pendingQuery.isLoading ? (
         <div className="py-10 text-center text-sm text-slate-500">
           Loading pending queue...
         </div>
@@ -845,6 +1283,79 @@ export function MasterPendingPanel({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Click-to-Inspect Cell Breakdown Modal */}
+      {inspectedCell && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3"
+          onClick={() => setInspectedCell(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[85dvh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 bg-[#1E3A5F] text-white flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold leading-snug">
+                  {inspectedCell.row.companyName} — {inspectedCell.row.productName} • Size{' '}
+                  {inspectedCell.size}
+                </h3>
+                <p className="text-xs text-white/80 mt-0.5">
+                  {inspectedCell.row.color ? `Color: ${inspectedCell.row.color} • ` : ''}
+                  Total Pending: <strong>{inspectedCell.totalPacks} packs</strong> (
+                  {inspectedCell.totalPacks * inspectedCell.row.piecesPerPack} pcs)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedCell(null)}
+                className="p-1 rounded-lg hover:bg-white/15 shrink-0"
+                aria-label="Close breakdown"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto divide-y divide-slate-100 p-2">
+              {inspectedCell.entries.map((entry, idx) => (
+                <div
+                  key={`${entry.orderId}-${entry.color}-${idx}`}
+                  className="flex items-center justify-between gap-3 px-3 py-2.5 hover:bg-slate-50 rounded-lg text-xs sm:text-sm"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-navy truncate">{entry.partyName}</div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInspectedCell(null);
+                          onSelectOrder(entry.orderId);
+                        }}
+                        className="font-mono font-bold text-[#1E3A5F] hover:text-amberB2B hover:underline"
+                      >
+                        {entry.orderCode}
+                      </button>
+                      {!inspectedCell.row.color && entry.color && (
+                        <>
+                          <span>•</span>
+                          <span>{entry.color}</span>
+                        </>
+                      )}
+                      <span>•</span>
+                      <span>Stock: {entry.stockPacks} pkts</span>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amberB2B font-bold text-xs tabular-nums shrink-0">
+                    {entry.packs} pack{entry.packs === 1 ? '' : 's'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
     </section>

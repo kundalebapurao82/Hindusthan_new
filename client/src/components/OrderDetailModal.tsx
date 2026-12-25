@@ -511,36 +511,52 @@ export function OrderDetailModal({
   if (!orderId) return null;
 
   const timelineSteps = order
-    ? [
-        {
-          key: 'to_bill',
-          label: 'Order Created (To Bill)',
-          timestamp: order.created_at,
-          reached: true,
-        },
-        {
-          key: 'billed',
-          label: 'Billed',
-          timestamp: order.billed_at,
-          reached: Boolean(order.billed_at || order.status === 'BILLED' || order.status === 'DISPATCHED'),
-          meta: order.sales_invoice ? `Invoice #${order.sales_invoice.invoice_no}` : undefined,
-        },
-        {
-          key: 'dispatched',
-          label: 'Dispatched',
-          timestamp: order.dispatched_at,
-          reached: Boolean(order.dispatched_at || order.status === 'DISPATCHED'),
-          meta: [
-            order.shipping_date
-              ? `Shipped: ${new Date(order.shipping_date).toLocaleDateString('en-IN')}`
-              : null,
-            order.no_of_parcels ? `${order.no_of_parcels} parcel(s)` : null,
-            order.transport_name || null,
-          ]
-            .filter(Boolean)
-            .join(' • '),
-        },
-      ]
+    ? order.status === 'PENDING'
+      ? [
+          {
+            key: 'to_bill',
+            label: 'Order Created',
+            timestamp: order.created_at,
+            reached: true,
+          },
+          {
+            key: 'pending',
+            label: 'Pending (No Stock)',
+            timestamp: null,
+            reached: true,
+            meta: 'Moved directly to Master Pending — no GST bill created',
+          },
+        ]
+      : [
+          {
+            key: 'to_bill',
+            label: 'Order Created (To Bill)',
+            timestamp: order.created_at,
+            reached: true,
+          },
+          {
+            key: 'billed',
+            label: 'Billed',
+            timestamp: order.billed_at,
+            reached: Boolean(order.billed_at || order.status === 'BILLED' || order.status === 'DISPATCHED'),
+            meta: order.sales_invoice ? `Invoice #${order.sales_invoice.invoice_no}` : undefined,
+          },
+          {
+            key: 'dispatched',
+            label: 'Dispatched',
+            timestamp: order.dispatched_at,
+            reached: Boolean(order.dispatched_at || order.status === 'DISPATCHED'),
+            meta: [
+              order.shipping_date
+                ? `Shipped: ${new Date(order.shipping_date).toLocaleDateString('en-IN')}`
+                : null,
+              order.no_of_parcels ? `${order.no_of_parcels} parcel(s)` : null,
+              order.transport_name || null,
+            ]
+              .filter(Boolean)
+              .join(' • '),
+          },
+        ]
     : [];
 
   return (
@@ -733,6 +749,13 @@ export function OrderDetailModal({
                     extraItems={addedWorkspaceItems}
                     lines={billLines}
                     onFinalized={handleBillFinalized}
+                    onMovedToPending={(res) => {
+                      invalidateAll();
+                      onActionSuccess?.(
+                        `Moved ${res.pendingCount} item(s) (${res.totalPendingPacks} packs) from ${res.orderNumber} to Master Pending.`
+                      );
+                      onClose();
+                    }}
                   />
                 )}
 
