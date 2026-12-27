@@ -1,4 +1,5 @@
 import { CreditNoteStatus, Prisma, TaxType } from '@prisma/client';
+import ExcelJS from 'exceljs';
 import { prisma } from '../lib/prisma';
 import { emitAuditCreated, emitInventoryUpdated } from '../lib/socketHub';
 import { HttpError } from '../utils/httpError';
@@ -9,6 +10,7 @@ import {
   supplierPaymentSchema,
   supplierUpsertSchema,
 } from '../validators/purchaseSchemas';
+import { formatBankAccountLabel, resolveBankAccountIdForMode } from './bankAccountService';
 
 const IST_OFFSET_MIN = 330;
 const dec = (v: number) => new Prisma.Decimal(v.toFixed(2));
@@ -723,6 +725,211 @@ export async function cancelPurchaseBill(tenantId: string, purchaseId: string, a
   return getPurchaseDetail(tenantId, purchaseId);
 }
 
+async function generateNextSupplierPaymentVoucherNo(
+  tx: Prisma.TransactionClient,
+  tenantId: string
+): Promise<string> {
+  const settings = await tx.shopSettings.upsert({
+    where: { tenant_id: tenantId },
+    update: { supplier_payment_seq: { increment: 1 } },
+    create: {
+      tenant_id: tenantId,
+      supplier_payment_prefix: 'PAY',
+      supplier_payment_seq: 1,
+    },
+    select: { supplier_payment_prefix: true, supplier_payment_seq: true },
+  });
+  const prefix = (settings.supplier_payment_prefix || 'PAY').trim().toUpperCase();
+  return `${prefix}-${String(settings.supplier_payment_seq).padStart(4, '0')}`;
+}
+
+export interface SupplierPaymentFilters {
+  supplierId?: string;
+  purchaseInvoiceId?: string;
+  invoiceNo?: string;
+  bankAccountId?: string;
+  mode?: string;
+  from?: string;
+  to?: string;
+  q?: string;
+}
+
+export async function listSupplierPayments(
+  tenantId: string,
+  filters: SupplierPaymentFilters = {}
+) {
+  const andWhere: Prisma.SupplierPaymentWhereInput[] = [{ tenant_id: tenantId }];
+
+  if (filters.supplierId) andWhere.push({ supplier_id: filters.supplierId });
+  if (filters.purchaseInvoiceId) andWhere.push({ purchase_invoice_id: filters.purchaseInvoiceId });
+  if (filters.bankAccountId) andWhere.push({ bank_account_id: filters.bankAccountId });
+  if (filters.invoiceNo?.trim()) {
+    andWhere.push({
+      purchase_invoice: { invoice_no: { contains: filters.invoiceNo.trim(), mode: 'insensitive' } },
+    });
+  }
+  if (filters.mode && filters.mode.toUpperCase() !== 'ALL') {
+    const modeU = filters.mode.trim().toUpperCase();
+    if (modeU === 'NET_BANKING') {
+      andWhere.push({
+        mode: { in: ['NET_BANKING', 'NEFT', 'RTGS', 'IMPS', 'BANK'], mode: 'insensitive' },
+      });
+    } else {
+      andWhere.push({ mode: { equals: modeU, mode: 'insensitive' } });
+    }
+  }
+  const fromDate = filters.from ? parseIstDateInput(filters.from) : undefined;
+  const toDate = filters.to
+    ? new Date(parseIstDateInput(filters.to).getTime() + 86_400_000)
+    : undefined;
+  if (fromDate || toDate) {
+    andWhere.push({
+      paid_at: {
+        ...(fromDate ? { gte: fromDate } : {}),
+        ...(toDate ? { lt: toDate } : {}),
+      },
+    });
+  }
+  if (filters.q?.trim()) {
+    const q = filters.q.trim();
+    andWhere.push({
+      OR: [
+        { voucher_no: { contains: q, mode: 'insensitive' } },
+        { reference: { contains: q, mode: 'insensitive' } },
+        { notes: { contains: q, mode: 'insensitive' } },
+        { supplier: { firm_name: { contains: q, mode: 'insensitive' } } },
+        { purchase_invoice: { invoice_no: { contains: q, mode: 'insensitive' } } },
+      ],
+    });
+  }
+
+  const rows = await prisma.supplierPayment.findMany({
+    where: { AND: andWhere },
+    orderBy: [{ paid_at: 'desc' }, { created_at: 'desc' }],
+    include: {
+      supplier: { select: { id: true, firm_name: true, mobile: true, city: true, state: true } },
+      purchase_invoice: { select: { id: true, invoice_no: true, grand_total: true, invoice_date: true } },
+      bank_account: {
+        select: {
+          id: true,
+          bank_name: true,
+          account_number: true,
+          branch_name: true,
+          ifsc_code: true,
+        },
+      },
+      creator: { select: { username: true, worker_profile: { select: { full_name: true } } } },
+    },
+    take: 500,
+  });
+
+  return rows.map((p) => ({
+    id: p.id,
+    voucher_no: p.voucher_no,
+    supplier_id: p.supplier_id,
+    supplier_name: p.supplier.firm_name,
+    supplier_city: p.supplier.city,
+    purchase_invoice_id: p.purchase_invoice_id,
+    purchase_invoice: p.purchase_invoice
+      ? {
+          id: p.purchase_invoice.id,
+          invoice_no: p.purchase_invoice.invoice_no,
+          grand_total: Number(p.purchase_invoice.grand_total),
+          invoice_date: p.purchase_invoice.invoice_date,
+        }
+      : null,
+    bank_account_id: p.bank_account_id,
+    bank_account: p.bank_account
+      ? {
+          ...p.bank_account,
+          label: formatBankAccountLabel(p.bank_account),
+        }
+      : null,
+    amount: Number(p.amount),
+    mode: p.mode,
+    reference: p.reference,
+    notes: p.notes,
+    paid_at: p.paid_at,
+    recorded_by: p.creator.worker_profile?.full_name ?? p.creator.username,
+    created_at: p.created_at,
+  }));
+}
+
+export async function listFactoryPayableSummaries(
+  tenantId: string,
+  filters: { q?: string; status?: 'ALL' | 'DUE' | 'SETTLED' | 'ADVANCE' } = {}
+) {
+  const istNow = new Date(Date.now() + IST_OFFSET_MIN * 60_000);
+  const startToday = new Date(
+    Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - IST_OFFSET_MIN * 60_000
+  );
+  const endToday = new Date(startToday.getTime() + 86_400_000);
+  const startMonth = new Date(
+    Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), 1) - IST_OFFSET_MIN * 60_000
+  );
+  const endMonth = new Date(
+    Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() + 1, 1) - IST_OFFSET_MIN * 60_000
+  );
+
+  const [suppliers, allPayments] = await Promise.all([
+    listSuppliers(tenantId, { includeInactive: false, search: filters.q }),
+    prisma.supplierPayment.findMany({
+      where: { tenant_id: tenantId },
+      orderBy: [{ paid_at: 'desc' }, { created_at: 'desc' }],
+      select: { supplier_id: true, amount: true, paid_at: true },
+    }),
+  ]);
+
+  let paidToday = 0;
+  let paidThisMonth = 0;
+  const lastPaidBySup = new Map<string, { paid_at: Date; amount: number }>();
+
+  for (const p of allPayments) {
+    const amt = Number(p.amount);
+    if (!lastPaidBySup.has(p.supplier_id)) {
+      lastPaidBySup.set(p.supplier_id, { paid_at: p.paid_at, amount: amt });
+    }
+    if (p.paid_at >= startToday && p.paid_at < endToday) paidToday += amt;
+    if (p.paid_at >= startMonth && p.paid_at < endMonth) paidThisMonth += amt;
+  }
+
+  let totalPayable = 0;
+  let factoriesWithDue = 0;
+
+  const enriched = suppliers.map((s) => {
+    const status: 'DUE' | 'SETTLED' | 'ADVANCE' =
+      s.closing_payable > 0.004 ? 'DUE' : s.closing_payable < -0.004 ? 'ADVANCE' : 'SETTLED';
+    if (s.closing_payable > 0.004) {
+      totalPayable += s.closing_payable;
+      factoriesWithDue += 1;
+    }
+    const last = lastPaidBySup.get(s.id) ?? null;
+    return {
+      ...s,
+      status,
+      remaining_payable: s.closing_payable > 0 ? s.closing_payable : 0,
+      advance_paid: s.closing_payable < 0 ? Math.abs(s.closing_payable) : 0,
+      last_paid_date: last ? last.paid_at.toISOString() : null,
+      last_paid_amount: last ? last.amount : null,
+    };
+  });
+
+  const statusFilter = filters.status ?? 'ALL';
+  const filtered =
+    statusFilter === 'ALL' ? enriched : enriched.filter((s) => s.status === statusFilter);
+  filtered.sort((a, b) => b.remaining_payable - a.remaining_payable || a.firm_name.localeCompare(b.firm_name));
+
+  return {
+    suppliers: filtered,
+    kpis: {
+      total_payable: r2(totalPayable),
+      paid_today: r2(paidToday),
+      paid_this_month: r2(paidThisMonth),
+      factories_with_due: factoriesWithDue,
+    },
+  };
+}
+
 export async function recordSupplierPayment(tenantId: string, actorId: string, rawBody: unknown) {
   const parsed = supplierPaymentSchema.parse(rawBody);
   const paidAt = parseIstDateInput(parsed.paid_at, true);
@@ -741,22 +948,44 @@ export async function recordSupplierPayment(tenantId: string, actorId: string, r
           tenant_id: tenantId,
           supplier_id: parsed.supplier_id,
         },
-        select: { id: true },
+        select: { id: true, invoice_no: true },
       });
       if (!bill) throw new HttpError(404, 'Referenced purchase invoice not found for this supplier');
     }
 
+    const voucherNo = await generateNextSupplierPaymentVoucherNo(tx, tenantId);
+    const resolvedBankAccountId = await resolveBankAccountIdForMode(
+      tx,
+      tenantId,
+      parsed.mode,
+      parsed.bank_account_id
+    );
+
     const payment = await tx.supplierPayment.create({
       data: {
         tenant_id: tenantId,
+        voucher_no: voucherNo,
         supplier_id: parsed.supplier_id,
         purchase_invoice_id: parsed.purchase_invoice_id ?? null,
+        bank_account_id: resolvedBankAccountId,
         amount: dec(parsed.amount),
         mode: parsed.mode,
         reference: parsed.reference ?? null,
         notes: parsed.notes ?? null,
         paid_at: paidAt,
         created_by: actorId,
+      },
+      include: {
+        bank_account: {
+          select: {
+            id: true,
+            bank_name: true,
+            account_number: true,
+            branch_name: true,
+            ifsc_code: true,
+          },
+        },
+        purchase_invoice: { select: { id: true, invoice_no: true, grand_total: true } },
       },
     });
 
@@ -768,9 +997,13 @@ export async function recordSupplierPayment(tenantId: string, actorId: string, r
         entity_type: 'SUPPLIER_PAYMENT',
         entity_id: payment.id,
         details_json: {
+          voucher_no: voucherNo,
           supplier_name: sup.firm_name,
+          purchase_invoice_no: payment.purchase_invoice?.invoice_no ?? 'On Account',
+          bank_account: payment.bank_account ? formatBankAccountLabel(payment.bank_account) : parsed.mode === 'CASH' ? 'Cash' : null,
           amount: parsed.amount,
           mode: parsed.mode,
+          reference: parsed.reference ?? null,
         },
       },
     });
@@ -788,10 +1021,149 @@ export async function recordSupplierPayment(tenantId: string, actorId: string, r
     timestamp: created.log.timestamp.toISOString(),
   });
 
+  const suppliersNow = await listSuppliers(tenantId, { includeInactive: true });
+  const updatedSup = suppliersNow.find((s) => s.id === parsed.supplier_id) ?? null;
+
   return {
     ...created.payment,
     amount: Number(created.payment.amount),
     supplier_name: created.sup.firm_name,
+    bank_account: created.payment.bank_account
+      ? {
+          ...created.payment.bank_account,
+          label: formatBankAccountLabel(created.payment.bank_account),
+        }
+      : null,
+    supplier_closing_payable: updatedSup?.closing_payable ?? null,
+  };
+}
+
+export async function deleteSupplierPayment(
+  tenantId: string,
+  paymentId: string,
+  actorId: string
+) {
+  const existing = await prisma.supplierPayment.findFirst({
+    where: { id: paymentId, tenant_id: tenantId },
+    include: { supplier: { select: { firm_name: true } } },
+  });
+  if (!existing) throw new HttpError(404, 'Supplier payment not found');
+
+  await prisma.$transaction(async (tx) => {
+    await tx.supplierPayment.delete({ where: { id: existing.id } });
+    await tx.activityLog.create({
+      data: {
+        tenant_id: tenantId,
+        actor_id: actorId,
+        action_type: 'DELETE_SUPPLIER_PAYMENT',
+        entity_type: 'SUPPLIER_PAYMENT',
+        entity_id: existing.id,
+        details_json: {
+          voucher_no: existing.voucher_no,
+          supplier_name: existing.supplier.firm_name,
+          amount: Number(existing.amount),
+          mode: existing.mode,
+        },
+      },
+    });
+  });
+
+  return { deleted_id: existing.id, voucher_no: existing.voucher_no };
+}
+
+export async function exportSupplierPaymentsExcel(
+  tenantId: string,
+  filters: SupplierPaymentFilters = {}
+): Promise<{ buffer: Buffer; filename: string }> {
+  const [payments, settings] = await Promise.all([
+    listSupplierPayments(tenantId, filters),
+    prisma.shopSettings.findUnique({ where: { tenant_id: tenantId }, select: { firm_name: true } }),
+  ]);
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = settings?.firm_name || 'Wholesale SaaS';
+  wb.created = new Date();
+  const ws = wb.addWorksheet('Factory Purchase Payments');
+
+  ws.columns = [
+    { header: 'Date', key: 'date', width: 13 },
+    { header: 'Voucher No', key: 'voucher_no', width: 14 },
+    { header: 'Factory / Supplier', key: 'supplier', width: 26 },
+    { header: 'Purchase Invoice No.', key: 'invoice_no', width: 20 },
+    { header: 'Amount Paid (₹)', key: 'amount', width: 17 },
+    { header: 'Payment Mode', key: 'mode', width: 15 },
+    { header: 'Paid From Bank', key: 'bank', width: 22 },
+    { header: 'IFSC / Branch', key: 'ifsc_branch', width: 22 },
+    { header: 'Reference / UTR', key: 'reference', width: 20 },
+    { header: 'Notes', key: 'notes', width: 26 },
+    { header: 'Recorded By', key: 'recorded_by', width: 16 },
+  ];
+
+  const headerRow = ws.getRow(1);
+  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
+  headerRow.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+  headerRow.height = 24;
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+
+  let totalAmt = 0;
+  for (const p of payments) {
+    totalAmt += p.amount;
+    const d = new Date(p.paid_at);
+    const ist = new Date(d.getTime() + IST_OFFSET_MIN * 60_000);
+    const dateStr = `${String(ist.getUTCDate()).padStart(2, '0')}/${String(ist.getUTCMonth() + 1).padStart(2, '0')}/${ist.getUTCFullYear()}`;
+    const isCash = p.mode.toUpperCase() === 'CASH';
+    const bankText = isCash
+      ? 'Cash'
+      : p.bank_account
+        ? p.bank_account.label
+        : 'Bank / UPI';
+    const ifscBranch = p.bank_account
+      ? [p.bank_account.ifsc_code, p.bank_account.branch_name].filter(Boolean).join(' / ')
+      : '-';
+
+    const row = ws.addRow({
+      date: dateStr,
+      voucher_no: p.voucher_no || '-',
+      supplier: p.supplier_name,
+      invoice_no: p.purchase_invoice?.invoice_no ?? 'On Account',
+      amount: p.amount,
+      mode: p.mode,
+      bank: bankText,
+      ifsc_branch: ifscBranch || '-',
+      reference: p.reference || '-',
+      notes: p.notes || '',
+      recorded_by: p.recorded_by,
+    });
+    row.getCell('amount').numFmt = '₹#,##0.00';
+    row.getCell('amount').alignment = { horizontal: 'right' };
+    row.getCell('voucher_no').numFmt = '@';
+    row.getCell('invoice_no').numFmt = '@';
+    row.getCell('reference').numFmt = '@';
+  }
+
+  const totalRow = ws.addRow({
+    date: 'TOTAL',
+    voucher_no: `${payments.length} Payments`,
+    supplier: '',
+    invoice_no: '',
+    amount: r2(totalAmt),
+    mode: '',
+    bank: '',
+    ifsc_branch: '',
+    reference: '',
+    notes: '',
+    recorded_by: '',
+  });
+  totalRow.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+  totalRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  totalRow.getCell('amount').numFmt = '₹#,##0.00';
+  totalRow.getCell('amount').alignment = { horizontal: 'right' };
+
+  const raw = await wb.xlsx.writeBuffer();
+  return {
+    buffer: Buffer.from(raw as ArrayBuffer),
+    filename: 'Factory_Purchase_Payments.xlsx',
   };
 }
 
@@ -1124,6 +1496,17 @@ export async function listExpenses(
           }
         : {}),
     },
+    include: {
+      bank_account: {
+        select: {
+          id: true,
+          bank_name: true,
+          account_number: true,
+          branch_name: true,
+          ifsc_code: true,
+        },
+      },
+    },
     orderBy: [{ expense_date: 'desc' }, { created_at: 'desc' }],
     take: 300,
   });
@@ -1136,6 +1519,10 @@ export async function listExpenses(
     vendor_name: e.vendor_name,
     vendor_gstin: e.vendor_gstin,
     payment_mode: e.payment_mode,
+    bank_account_id: e.bank_account_id ?? null,
+    bank_account: e.bank_account
+      ? { ...e.bank_account, label: formatBankAccountLabel(e.bank_account) }
+      : null,
     taxable_amount: Number(e.taxable_amount),
     gst_pct: Number(e.gst_pct),
     cgst_amount: Number(e.cgst_amount),
@@ -1162,6 +1549,13 @@ export async function createExpense(tenantId: string, actorId: string, rawBody: 
     const yr = String(ist.getUTCFullYear()).slice(-2);
     const voucherNo = `EXP-${yr}-${String(count + 1).padStart(4, '0')}`;
 
+    const resolvedBankAccountId = await resolveBankAccountIdForMode(
+      tx,
+      tenantId,
+      parsed.payment_mode,
+      parsed.bank_account_id
+    );
+
     const expense = await tx.expenseVoucher.create({
       data: {
         tenant_id: tenantId,
@@ -1171,6 +1565,7 @@ export async function createExpense(tenantId: string, actorId: string, rawBody: 
         vendor_name: parsed.vendor_name ?? null,
         vendor_gstin: parsed.vendor_gstin ?? null,
         payment_mode: parsed.payment_mode,
+        bank_account_id: resolvedBankAccountId,
         taxable_amount: dec(parsed.taxable_amount),
         gst_pct: dec(parsed.gst_pct),
         cgst_amount: dec(cgst),
@@ -1180,6 +1575,17 @@ export async function createExpense(tenantId: string, actorId: string, rawBody: 
         itc_eligible: parsed.itc_eligible,
         notes: parsed.notes ?? null,
         created_by: actorId,
+      },
+      include: {
+        bank_account: {
+          select: {
+            id: true,
+            bank_name: true,
+            account_number: true,
+            branch_name: true,
+            ifsc_code: true,
+          },
+        },
       },
     });
 

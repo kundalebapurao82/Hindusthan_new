@@ -4,6 +4,7 @@ import { prisma } from '../lib/prisma';
 import { emitAuditCreated } from '../lib/socketHub';
 import { HttpError } from '../utils/httpError';
 import { recordPartyPaymentSchema, recordPaymentSchema } from '../validators/billingSchemas';
+import { formatBankAccountLabel, resolveBankAccountIdForMode } from './bankAccountService';
 
 const toPaise = (v: unknown) => Math.round((Number(v ?? 0) || 0) * 100);
 const toRupees = (p: number) => Math.round(p) / 100;
@@ -145,6 +146,15 @@ export interface PaymentListItem {
   party_name: string;
   party_mobile: string;
   invoice_id: string | null;
+  bank_account_id: string | null;
+  bank_account: {
+    id: string;
+    bank_name: string;
+    account_number: string;
+    branch_name: string;
+    ifsc_code: string;
+    label: string;
+  } | null;
   amount: number;
   unallocated_amount: number;
   mode: string;
@@ -666,6 +676,15 @@ export async function listPayments(
     include: {
       party: { select: { firm_name: true, mobile: true } },
       invoice: { select: { invoice_no: true } },
+      bank_account: {
+        select: {
+          id: true,
+          bank_name: true,
+          account_number: true,
+          branch_name: true,
+          ifsc_code: true,
+        },
+      },
       creator: { select: { username: true, worker_profile: { select: { full_name: true } } } },
       allocations: {
         orderBy: { created_at: 'asc' },
@@ -697,6 +716,15 @@ export async function listPayments(
           : [];
 
     const unallocated = Number(p.unallocated_amount ?? 0);
+    const ba = (p as {
+      bank_account?: {
+        id: string;
+        bank_name: string;
+        account_number: string;
+        branch_name: string;
+        ifsc_code: string;
+      } | null;
+    }).bank_account;
     return {
       id: p.id,
       receipt_no: p.receipt_no,
@@ -704,6 +732,13 @@ export async function listPayments(
       party_name: p.party.firm_name,
       party_mobile: p.party.mobile,
       invoice_id: p.invoice_id,
+      bank_account_id: p.bank_account_id ?? null,
+      bank_account: ba
+        ? {
+            ...ba,
+            label: formatBankAccountLabel(ba),
+          }
+        : null,
       amount: Number(p.amount),
       unallocated_amount: unallocated,
       mode: p.mode,
@@ -799,7 +834,12 @@ export async function recordPartyPayment(
     }
 
     const receiptNo = await generateNextReceiptNo(tx, tenantId);
-
+    const resolvedBankAccountId = await resolveBankAccountIdForMode(
+      tx,
+      tenantId,
+      parsed.mode,
+      parsed.bank_account_id
+    );
     // Load all invoices for this party ordered oldest-first (FIFO)
     const [invoices, existingAllocs, legacyPayments, activeCredits] = await Promise.all([
       tx.salesInvoice.findMany({
@@ -878,6 +918,7 @@ export async function recordPartyPayment(
         receipt_no: receiptNo,
         party_id: party.id,
         invoice_id: parsed.invoice_id ?? null,
+        bank_account_id: resolvedBankAccountId,
         amount: new Prisma.Decimal(toRupees(amountP).toFixed(2)),
         unallocated_amount: new Prisma.Decimal(toRupees(remainingP).toFixed(2)),
         mode: parsed.mode,
@@ -1017,12 +1058,19 @@ export async function recordInvoicePayment(
     }
 
     const receiptNo = await generateNextReceiptNo(tx, tenantId);
+    const resolvedBankAccountId = await resolveBankAccountIdForMode(
+      tx,
+      tenantId,
+      parsed.mode,
+      parsed.bank_account_id
+    );
     const payment = await tx.payment.create({
       data: {
         tenant_id: tenantId,
         receipt_no: receiptNo,
         invoice_id: invoiceId,
         party_id: order!.party_id,
+        bank_account_id: resolvedBankAccountId,
         amount: new Prisma.Decimal(parsed.amount.toFixed(2)),
         unallocated_amount: new Prisma.Decimal('0.00'),
         mode: parsed.mode,
@@ -1310,6 +1358,7 @@ export async function exportPaymentHistoryExcel(
     { header: 'Party Name', key: 'party_name', width: 26 },
     { header: 'Amount Received (₹)', key: 'amount', width: 19 },
     { header: 'Payment Mode', key: 'mode', width: 18 },
+    { header: 'Bank Account', key: 'bank_account', width: 22 },
     { header: 'Reference / UTR', key: 'reference', width: 20 },
     { header: 'Adjusted Against Bills', key: 'adjusted', width: 28 },
     { header: 'Unallocated Advance (₹)', key: 'unallocated', width: 21 },
@@ -1326,12 +1375,18 @@ export async function exportPaymentHistoryExcel(
   for (const p of payments) {
     totalAmtP += toPaise(p.amount);
     totalAdvP += toPaise(p.unallocated_amount);
+    const bankLabel = isCashPaymentMode(p.mode)
+      ? 'Cash'
+      : p.bank_account
+        ? `${p.bank_account.bank_name} (••${p.bank_account.account_number.slice(-4)})`
+        : 'Bank / UPI';
     const row = ws.addRow({
       date: formatPaymentDateForExcel(new Date(p.paid_at)),
       receipt_no: p.receipt_no || '-',
       party_name: p.party_name,
       amount: p.amount,
       mode: p.mode_label,
+      bank_account: bankLabel,
       reference: p.reference || '-',
       adjusted: p.adjusted_against_label,
       unallocated: p.unallocated_amount,
@@ -1355,6 +1410,7 @@ export async function exportPaymentHistoryExcel(
     party_name: '',
     amount: toRupees(totalAmtP),
     mode: '',
+    bank_account: '',
     reference: '',
     adjusted: '',
     unallocated: toRupees(totalAdvP),

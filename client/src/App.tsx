@@ -24,6 +24,7 @@ import { CreditNotesPage } from './pages/shared/CreditNotesPage';
 import { DebitNotesPage } from './pages/shared/DebitNotesPage';
 import { ExpensesPage } from './pages/shared/ExpensesPage';
 import { PurchasesPage } from './pages/shared/PurchasesPage';
+import { PurchasePaymentsPage } from './pages/shared/PurchasePaymentsPage';
 import { PartyPaymentsPage } from './pages/shared/PartyPaymentsPage';
 import { SalesTransactionsPage } from './pages/shared/SalesTransactionsPage';
 import { StaffHomePage } from './pages/shared/StaffHomePage';
@@ -118,6 +119,7 @@ function AppRoutes() {
         <Route path="payments" element={guard(['payments.view'], <PartyPaymentsPage />)} />
         <Route path="credit-notes" element={guard(['credit_notes.view'], <CreditNotesPage />)} />
         <Route path="purchases" element={guard(['purchases.view', 'purchases.manage'], <PurchasesPage />)} />
+        <Route path="purchase-payments" element={guard(['purchases.view', 'purchases.manage'], <PurchasePaymentsPage />)} />
         <Route path="suppliers" element={guard(['suppliers.manage', 'purchases.view', 'purchases.manage'], <SuppliersPage />)} />
         <Route path="debit-notes" element={guard(['debit_notes.manage', 'purchases.view', 'purchases.manage'], <DebitNotesPage />)} />
         <Route path="expenses" element={guard(['expenses.manage', 'purchases.view'], <ExpensesPage />)} />
@@ -152,6 +154,7 @@ function AppRoutes() {
         <Route path="payments" element={guard(['payments.view'], <PartyPaymentsPage />)} />
         <Route path="credit-notes" element={guard(['credit_notes.view'], <CreditNotesPage />)} />
         <Route path="purchases" element={guard(['purchases.view', 'purchases.manage'], <PurchasesPage />)} />
+        <Route path="purchase-payments" element={guard(['purchases.view', 'purchases.manage'], <PurchasePaymentsPage />)} />
         <Route path="suppliers" element={guard(['suppliers.manage', 'purchases.view', 'purchases.manage'], <SuppliersPage />)} />
         <Route path="debit-notes" element={guard(['debit_notes.manage', 'purchases.view', 'purchases.manage'], <DebitNotesPage />)} />
         <Route path="expenses" element={guard(['expenses.manage', 'purchases.view'], <ExpensesPage />)} />

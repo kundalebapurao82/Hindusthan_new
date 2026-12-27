@@ -44,12 +44,40 @@ function formatSupplierBal(crMinusDrPaise: number): string {
   return `${Math.abs(toRupees(crMinusDrPaise)).toFixed(2)} ${crMinusDrPaise >= 0 ? 'Cr' : 'Dr'}`;
 }
 
+export interface ExtendedBankAccount {
+  id: string;
+  bank_name: string;
+  account_number: string;
+  ifsc_code: string;
+  branch_name: string;
+  account_type: string;
+  opening_balance: unknown;
+  is_default: boolean;
+  is_active: boolean;
+}
+
+function fmtBankLabel(
+  bank: { bank_name: string; account_number: string } | null | undefined,
+  mode: string,
+  cashLedger = 'Cash',
+  bankFallback = 'Bank / UPI'
+): string {
+  if (mode.trim().toUpperCase() === 'CASH') return cashLedger;
+  if (bank) {
+    const clean = (bank.account_number || '').trim();
+    const last4 = clean.length <= 4 ? clean : clean.slice(-4);
+    return `${bank.bank_name.trim()} (${last4})`;
+  }
+  return bankFallback;
+}
+
 export interface ExtendedAccountingData {
   tenantId: string;
   period: { from: Date; to: Date; fromDate: string; toDate: string; label: string };
   preset: SoftwarePreset;
   openingCashP: number;
   openingBankP: number;
+  bankAccounts: ExtendedBankAccount[];
   parties: Array<{
     id: string;
     firm_name: string;
@@ -151,8 +179,11 @@ export interface ExtendedAccountingData {
   }>;
   supplierPaymentsInPeriod: Array<{
     id: string;
+    voucher_no?: string | null;
     supplier_id: string;
     purchase_invoice_id: string | null;
+    bank_account_id?: string | null;
+    bank_account?: { id: string; bank_name: string; account_number: string } | null;
     amount: unknown;
     mode: string;
     reference: string | null;
@@ -163,6 +194,7 @@ export interface ExtendedAccountingData {
   }>;
   supplierPaymentsBeforePeriod: Array<{
     supplier_id: string;
+    bank_account_id?: string | null;
     amount: unknown;
     mode: string;
   }>;
@@ -174,6 +206,8 @@ export interface ExtendedAccountingData {
     vendor_name: string | null;
     vendor_gstin: string | null;
     payment_mode: string;
+    bank_account_id?: string | null;
+    bank_account?: { id: string; bank_name: string; account_number: string } | null;
     taxable_amount: unknown;
     gst_pct: unknown;
     cgst_amount: unknown;
@@ -185,6 +219,7 @@ export interface ExtendedAccountingData {
   }>;
   expensesBeforePeriod: Array<{
     payment_mode: string;
+    bank_account_id?: string | null;
     total_amount: unknown;
   }>;
   salesBeforePeriod: Array<{
@@ -198,6 +233,7 @@ export interface ExtendedAccountingData {
   }>;
   paymentsBeforePeriod: Array<{
     party_id: string;
+    bank_account_id?: string | null;
     amount: unknown;
     mode: string;
   }>;
@@ -211,6 +247,7 @@ export async function loadExtendedAccountingData(
 
   const [
     settingsExtra,
+    bankAccounts,
     parties,
     suppliers,
     purchasesInPeriod,
@@ -232,6 +269,25 @@ export async function loadExtendedAccountingData(
           select: { opening_cash_balance: true, opening_bank_balance: true },
         }),
       null
+    ),
+    safeQuery(
+      () =>
+        prisma.bankAccount.findMany({
+          where: { tenant_id: tenantId },
+          orderBy: [{ is_active: 'desc' }, { is_default: 'desc' }, { bank_name: 'asc' }],
+          select: {
+            id: true,
+            bank_name: true,
+            account_number: true,
+            ifsc_code: true,
+            branch_name: true,
+            account_type: true,
+            opening_balance: true,
+            is_default: true,
+            is_active: true,
+          },
+        }),
+      []
     ),
     safeQuery(
       () =>
@@ -349,6 +405,7 @@ export async function loadExtendedAccountingData(
           include: {
             supplier: { select: { firm_name: true } },
             purchase_invoice: { select: { invoice_no: true } },
+            bank_account: { select: { id: true, bank_name: true, account_number: true } },
           },
           orderBy: [{ paid_at: 'asc' }],
         }),
@@ -361,7 +418,7 @@ export async function loadExtendedAccountingData(
             tenant_id: tenantId,
             paid_at: { lt: period.from },
           },
-          select: { supplier_id: true, amount: true, mode: true },
+          select: { supplier_id: true, bank_account_id: true, amount: true, mode: true },
         }),
       []
     ),
@@ -371,6 +428,9 @@ export async function loadExtendedAccountingData(
           where: {
             tenant_id: tenantId,
             expense_date: { gte: period.from, lt: period.to },
+          },
+          include: {
+            bank_account: { select: { id: true, bank_name: true, account_number: true } },
           },
           orderBy: [{ expense_date: 'asc' }, { voucher_no: 'asc' }],
         }),
@@ -383,7 +443,7 @@ export async function loadExtendedAccountingData(
             tenant_id: tenantId,
             expense_date: { lt: period.from },
           },
-          select: { payment_mode: true, total_amount: true },
+          select: { payment_mode: true, bank_account_id: true, total_amount: true },
         }),
       []
     ),
@@ -417,7 +477,7 @@ export async function loadExtendedAccountingData(
             tenant_id: tenantId,
             paid_at: { lt: period.from },
           },
-          select: { party_id: true, amount: true, mode: true },
+          select: { party_id: true, bank_account_id: true, amount: true, mode: true },
         }),
       []
     ),
@@ -481,6 +541,7 @@ export async function loadExtendedAccountingData(
     preset,
     openingCashP: toPaise(settingsExtra?.opening_cash_balance ?? 0),
     openingBankP: toPaise(settingsExtra?.opening_bank_balance ?? 0),
+    bankAccounts,
     parties,
     suppliers,
     purchasesInPeriod: filteredPurchases,
@@ -580,11 +641,12 @@ export function buildPartyLedgerSheet(
           const adj = pay.adjustedLabel && pay.adjustedLabel !== 'On-Account / Advance'
             ? ` — Adj: ${pay.adjustedLabel}`
             : ' — On-Account / Advance';
+          const bankTag = pay.cashBankLedger ? ` — ${pay.cashBankLedger}` : '';
           entries.push({
             dt: pay.paidAt,
             type: 'Receipt',
             no: pay.receiptNo || pay.againstInvoiceNo,
-            particulars: `Received via ${pay.mode}${pay.reference ? ` (UTR: ${pay.reference})` : ''}${adj}`,
+            particulars: `Received via ${pay.mode}${bankTag}${pay.reference ? ` (UTR: ${pay.reference})` : ''}${adj}`,
             drP: 0,
             crP: pay.amountP,
           });
@@ -695,11 +757,14 @@ export function buildPartyLedgerSheet(
       }
       for (const sp of ext.supplierPaymentsInPeriod) {
         if (sp.supplier_id === sup.id) {
+          const bankTag = fmtBankLabel(sp.bank_account, sp.mode, ds.config.cashLedger, ds.config.bankLedger);
+          const invTag = sp.purchase_invoice?.invoice_no ? ` | Inv: ${sp.purchase_invoice.invoice_no}` : '';
+          const utrTag = sp.reference ? ` | UTR: ${sp.reference}` : '';
           entries.push({
             dt: sp.paid_at,
             type: 'Supplier Payment',
-            no: sp.purchase_invoice?.invoice_no ?? 'On Account',
-            particulars: `${sp.mode}${sp.reference ? ` (${sp.reference})` : ''}`,
+            no: sp.voucher_no || sp.purchase_invoice?.invoice_no || 'On Account',
+            particulars: `Paid via ${sp.mode} — ${bankTag}${invTag}${utrTag}`,
             drP: toPaise(sp.amount),
             crP: 0,
           });
@@ -782,12 +847,13 @@ export function buildDayBookSheet(
     { key: 'Voucher_Type', label: 'Voucher_Type', kind: 'text' },
     { key: 'Voucher_No', label: 'Voucher_No', kind: 'text' },
     { key: 'Particulars', label: 'Particulars', kind: 'text' },
+    { key: 'Bank_Account', label: 'Bank_Account', kind: 'text' },
     { key: 'Mode_Tax', label: 'Mode_Or_Tax', kind: 'text' },
     { key: 'Debit_Dr', label: 'Debit_Dr', kind: 'currency' },
     { key: 'Credit_Cr', label: 'Credit_Cr', kind: 'currency' },
   ];
 
-  const items: Array<{ dt: Date; vCode: string; vType: string; no: string; part: string; mode: string; drP: number; crP: number }> = [];
+  const items: Array<{ dt: Date; vCode: string; vType: string; no: string; part: string; bank: string; mode: string; drP: number; crP: number }> = [];
 
   for (const inv of ds.invoices) {
     items.push({
@@ -796,6 +862,7 @@ export function buildDayBookSheet(
       vType: 'Sales',
       no: inv.invoiceNo,
       part: inv.partyName,
+      bank: '-',
       mode: inv.supplyType,
       drP: inv.grandTotalP,
       crP: 0,
@@ -808,6 +875,7 @@ export function buildDayBookSheet(
       vType: 'Purchase',
       no: pur.invoice_no,
       part: pur.supplier_name,
+      bank: '-',
       mode: pur.tax_type === TaxType.IGST ? 'Inter-State' : 'Intra-State',
       drP: 0,
       crP: toPaise(pur.grand_total),
@@ -820,6 +888,7 @@ export function buildDayBookSheet(
       vType: 'Receipt',
       no: p.receiptNo || p.againstInvoiceNo,
       part: p.partyName,
+      bank: p.cashBankLedger,
       mode: p.mode,
       drP: p.amountP,
       crP: 0,
@@ -830,8 +899,9 @@ export function buildDayBookSheet(
       dt: sp.paid_at,
       vCode: 'SUPPLIER_PAYMENT',
       vType: 'Supplier Payment',
-      no: sp.purchase_invoice?.invoice_no ?? 'On Account',
-      part: sp.supplier.firm_name,
+      no: sp.voucher_no || sp.purchase_invoice?.invoice_no || 'On Account',
+      part: `${sp.supplier.firm_name}${sp.purchase_invoice?.invoice_no ? ` (Inv: ${sp.purchase_invoice.invoice_no})` : ''}`,
+      bank: fmtBankLabel(sp.bank_account, sp.mode, ds.config.cashLedger, ds.config.bankLedger),
       mode: sp.mode,
       drP: 0,
       crP: toPaise(sp.amount),
@@ -844,6 +914,7 @@ export function buildDayBookSheet(
       vType: 'Credit Note',
       no: cn.creditNoteNo,
       part: cn.partyName,
+      bank: '-',
       mode: cn.taxType === TaxType.IGST ? 'IGST' : 'CGST+SGST',
       drP: 0,
       crP: cn.totalAmountP,
@@ -856,6 +927,7 @@ export function buildDayBookSheet(
       vType: 'Debit Note',
       no: dn.debit_note_no,
       part: dn.supplier.firm_name,
+      bank: '-',
       mode: dn.tax_type === TaxType.IGST ? 'IGST' : 'CGST+SGST',
       drP: toPaise(dn.total_amount),
       crP: 0,
@@ -868,6 +940,7 @@ export function buildDayBookSheet(
       vType: `Expense (${exp.category})`,
       no: exp.voucher_no,
       part: exp.vendor_name || exp.notes || exp.category,
+      bank: fmtBankLabel(exp.bank_account, exp.payment_mode, ds.config.cashLedger, ds.config.bankLedger),
       mode: exp.payment_mode,
       drP: 0,
       crP: toPaise(exp.total_amount),
@@ -888,6 +961,7 @@ export function buildDayBookSheet(
       Voucher_Type: i.vType,
       Voucher_No: i.no,
       Particulars: i.part,
+      Bank_Account: i.bank,
       Mode_Tax: i.mode,
       Debit_Dr: toRupees(i.drP),
       Credit_Cr: toRupees(i.crP),
@@ -910,54 +984,94 @@ export function buildDayBookSheet(
 export function buildCashOrBankBookSheet(
   ds: LoadedAccountingDataset,
   ext: ExtendedAccountingData,
-  kind: 'CASH' | 'BANK'
+  kind: 'CASH' | 'BANK',
+  bankAccountId?: string
 ): TableSheetSpec {
   const isCash = (mode: string) => mode.trim().toUpperCase() === 'CASH';
-  const match = (mode: string) => (kind === 'CASH' ? isCash(mode) : !isCash(mode));
+  const targetBankId = kind === 'BANK' && bankAccountId?.trim() ? bankAccountId.trim() : undefined;
+  const targetBank = targetBankId ? ext.bankAccounts.find((b) => b.id === targetBankId) : undefined;
+  const activeBanks = ext.bankAccounts.filter((b) => b.is_active);
+  const match = (mode: string, bId?: string | null) => {
+    if (kind === 'CASH') return isCash(mode);
+    if (isCash(mode)) return false;
+    if (targetBankId) return bId === targetBankId;
+    return true;
+  };
 
-  let openingP = kind === 'CASH' ? ext.openingCashP : ext.openingBankP;
+  let openingP: number;
+  if (kind === 'CASH') {
+    openingP = ext.openingCashP;
+  } else if (targetBank) {
+    openingP = toPaise(targetBank.opening_balance);
+  } else if (activeBanks.length > 0) {
+    // Prevent double-counting ShopSettings.opening_bank_balance when BankAccount master rows exist
+    openingP = activeBanks.reduce((s, b) => s + toPaise(b.opening_balance), 0);
+  } else {
+    openingP = ext.openingBankP;
+  }
+
   for (const p of ext.paymentsBeforePeriod) {
-    if (match(p.mode)) openingP += toPaise(p.amount);
+    if (match(p.mode, p.bank_account_id)) openingP += toPaise(p.amount);
   }
   for (const sp of ext.supplierPaymentsBeforePeriod) {
-    if (match(sp.mode)) openingP -= toPaise(sp.amount);
+    if (match(sp.mode, sp.bank_account_id)) openingP -= toPaise(sp.amount);
   }
   for (const e of ext.expensesBeforePeriod) {
-    if (match(e.payment_mode)) openingP -= toPaise(e.total_amount);
+    if (match(e.payment_mode, e.bank_account_id)) openingP -= toPaise(e.total_amount);
   }
 
-  const entries: Array<{ dt: Date; type: string; no: string; part: string; drP: number; crP: number }> = [];
+  const entries: Array<{
+    dt: Date;
+    type: string;
+    no: string;
+    party: string;
+    refNo: string;
+    mode: string;
+    bankLabel: string;
+    drP: number;
+    crP: number;
+  }> = [];
+
   for (const p of ds.payments) {
-    if (match(p.mode)) {
+    if (match(p.mode, p.bankAccountId)) {
       entries.push({
         dt: p.paidAt,
         type: 'Receipt (In)',
         no: p.receiptNo || p.againstInvoiceNo,
-        part: `${p.partyName} (${p.mode})`,
+        party: p.partyName,
+        refNo: p.reference || p.againstInvoiceNo,
+        mode: p.mode,
+        bankLabel: p.cashBankLedger,
         drP: p.amountP,
         crP: 0,
       });
     }
   }
   for (const sp of ext.supplierPaymentsInPeriod) {
-    if (match(sp.mode)) {
+    if (match(sp.mode, sp.bank_account_id)) {
       entries.push({
         dt: sp.paid_at,
         type: 'Supplier Payment (Out)',
-        no: sp.purchase_invoice?.invoice_no ?? 'On Account',
-        part: `${sp.supplier.firm_name} (${sp.mode})`,
+        no: sp.voucher_no || sp.purchase_invoice?.invoice_no || 'On Account',
+        party: sp.supplier.firm_name,
+        refNo: sp.purchase_invoice?.invoice_no || sp.reference || 'On Account',
+        mode: sp.mode,
+        bankLabel: fmtBankLabel(sp.bank_account, sp.mode, ds.config.cashLedger, ds.config.bankLedger),
         drP: 0,
         crP: toPaise(sp.amount),
       });
     }
   }
   for (const e of ext.expensesInPeriod) {
-    if (match(e.payment_mode)) {
+    if (match(e.payment_mode, e.bank_account_id)) {
       entries.push({
         dt: e.expense_date,
         type: `Expense (${e.category})`,
         no: e.voucher_no,
-        part: e.vendor_name || e.notes || e.category,
+        party: e.vendor_name || e.notes || e.category,
+        refNo: e.voucher_no,
+        mode: e.payment_mode,
+        bankLabel: fmtBankLabel(e.bank_account, e.payment_mode, ds.config.cashLedger, ds.config.bankLedger),
         drP: 0,
         crP: toPaise(e.total_amount),
       });
@@ -965,13 +1079,25 @@ export function buildCashOrBankBookSheet(
   }
   entries.sort((a, b) => a.dt.getTime() - b.dt.getTime());
 
+  const bookLabel =
+    kind === 'CASH'
+      ? 'Cash-in-Hand'
+      : targetBank
+        ? fmtBankLabel(targetBank, 'BANK')
+        : 'All Bank / UPI Accounts';
+
   const columns: ColumnMeta[] = [
     { key: 'Date', label: 'Date', kind: 'text' },
     { key: 'Voucher_Type', label: 'Voucher_Type', kind: 'text' },
     { key: 'Voucher_No', label: 'Voucher_No', kind: 'text' },
-    { key: 'Particulars', label: 'Particulars', kind: 'text' },
-    { key: 'Receipt_Dr', label: 'Receipt_Dr', kind: 'currency' },
-    { key: 'Payment_Cr', label: 'Payment_Cr', kind: 'currency' },
+    { key: 'Particulars', label: 'Party_Factory_Vendor', kind: 'text' },
+    ...(kind === 'BANK' && !targetBank
+      ? [{ key: 'Bank_Account', label: 'Bank_Account', kind: 'text' as const }]
+      : []),
+    { key: 'Invoice_Ref_No', label: 'Invoice_Ref_No', kind: 'text' },
+    { key: 'Mode', label: 'Mode', kind: 'text' },
+    { key: 'Receipt_Dr', label: 'Debit_In', kind: 'currency' },
+    { key: 'Payment_Cr', label: 'Credit_Out', kind: 'currency' },
     { key: 'Running_Balance', label: 'Running_Balance', kind: 'currency' },
   ];
 
@@ -984,7 +1110,10 @@ export function buildCashOrBankBookSheet(
       Date: formatPresetDate(ds.period.from, ds.preset),
       Voucher_Type: 'Opening Balance',
       Voucher_No: '-',
-      Particulars: `${kind === 'CASH' ? 'Cash-in-Hand' : 'Bank / UPI'} Opening`,
+      Particulars: `${bookLabel} Opening`,
+      ...(kind === 'BANK' && !targetBank ? { Bank_Account: '-' } : {}),
+      Invoice_Ref_No: '-',
+      Mode: '-',
       Receipt_Dr: openingP >= 0 ? toRupees(openingP) : 0,
       Payment_Cr: openingP < 0 ? toRupees(Math.abs(openingP)) : 0,
       Running_Balance: toRupees(runP),
@@ -999,7 +1128,10 @@ export function buildCashOrBankBookSheet(
       Date: formatPresetDate(e.dt, ds.preset),
       Voucher_Type: e.type,
       Voucher_No: e.no,
-      Particulars: e.part,
+      Particulars: e.party,
+      ...(kind === 'BANK' && !targetBank ? { Bank_Account: e.bankLabel } : {}),
+      Invoice_Ref_No: e.refNo,
+      Mode: e.mode,
       Receipt_Dr: toRupees(e.drP),
       Payment_Cr: toRupees(e.crP),
       Running_Balance: toRupees(runP),
@@ -1007,12 +1139,15 @@ export function buildCashOrBankBookSheet(
   }
 
   return {
-    sheetName: kind === 'CASH' ? 'Cash_Book' : 'Bank_Book',
+    sheetName: kind === 'CASH' ? 'Cash_Book' : targetBank ? `Bank_${targetBank.bank_name.replace(/[^A-Za-z0-9]/g, '_').slice(0, 18)}` : 'Bank_Book',
     columns,
     rows,
     totalsRow: {
       Date: 'CLOSING',
-      Particulars: `Closing ${kind === 'CASH' ? 'Cash' : 'Bank/UPI'} Balance`,
+      Particulars: `Closing ${bookLabel} Balance`,
+      ...(kind === 'BANK' && !targetBank ? { Bank_Account: '' } : {}),
+      Invoice_Ref_No: '',
+      Mode: '',
       Receipt_Dr: toRupees(drTotP),
       Payment_Cr: toRupees(crTotP),
       Running_Balance: toRupees(runP),
@@ -1418,9 +1553,11 @@ export function buildSupplierPaymentsSheet(
     totP += toPaise(sp.amount);
     return {
       Date: formatPresetDate(sp.paid_at, ds.preset),
+      Voucher_No: sp.voucher_no || '-',
       Supplier_Name: sp.supplier.firm_name,
       Against_Bill_No: sp.purchase_invoice?.invoice_no ?? 'On Account',
       Mode: sp.mode,
+      Bank_Account: fmtBankLabel(sp.bank_account, sp.mode, ds.config.cashLedger, ds.config.bankLedger),
       Amount_Paid: Number(sp.amount),
       Reference: sp.reference ?? '',
       Notes: sp.notes ?? '',
@@ -1431,9 +1568,11 @@ export function buildSupplierPaymentsSheet(
     sheetName: 'Supplier_Payments',
     columns: [
       { key: 'Date', label: 'Date', kind: 'text' },
+      { key: 'Voucher_No', label: 'Voucher_No', kind: 'text' },
       { key: 'Supplier_Name', label: 'Supplier_Name', kind: 'text' },
       { key: 'Against_Bill_No', label: 'Against_Bill_No', kind: 'text' },
       { key: 'Mode', label: 'Mode', kind: 'text' },
+      { key: 'Bank_Account', label: 'Bank_Account', kind: 'text' },
       { key: 'Amount_Paid', label: 'Amount_Paid', kind: 'currency' },
       { key: 'Reference', label: 'Reference', kind: 'text' },
       { key: 'Notes', label: 'Notes', kind: 'text' },
@@ -1441,6 +1580,7 @@ export function buildSupplierPaymentsSheet(
     rows,
     totalsRow: {
       Date: 'GRAND TOTAL',
+      Voucher_No: `${rows.length} Payments`,
       Amount_Paid: toRupees(totP),
     },
   };
@@ -1463,6 +1603,7 @@ export function buildExpenseRegisterSheet(
       Vendor_Name: e.vendor_name ?? '',
       Vendor_GSTIN: e.vendor_gstin ?? '',
       Payment_Mode: e.payment_mode,
+      Bank_Account: fmtBankLabel(e.bank_account, e.payment_mode, ds.config.cashLedger, ds.config.bankLedger),
       ITC_Eligible: e.itc_eligible ? 'Yes' : 'No',
       Taxable_Amount: Number(e.taxable_amount),
       GST_Amount: toRupees(gst),
@@ -1480,6 +1621,7 @@ export function buildExpenseRegisterSheet(
       { key: 'Vendor_Name', label: 'Vendor_Name', kind: 'text' },
       { key: 'Vendor_GSTIN', label: 'Vendor_GSTIN', kind: 'text' },
       { key: 'Payment_Mode', label: 'Payment_Mode', kind: 'text' },
+      { key: 'Bank_Account', label: 'Bank_Account', kind: 'text' },
       { key: 'ITC_Eligible', label: 'ITC_Eligible', kind: 'text' },
       { key: 'Taxable_Amount', label: 'Taxable_Amount', kind: 'currency' },
       { key: 'GST_Amount', label: 'GST_Amount', kind: 'currency' },
@@ -2463,6 +2605,20 @@ export async function buildFinalAccountsSheets(
   // Include supplier bill charges as direct freight
   directFreightP += ext.purchasesInPeriod.reduce((s, p) => s + toPaise(p.charges_total), 0);
 
+  const activeBanks = ext.bankAccounts.filter((b) => b.is_active);
+  const perBankLines = activeBanks.map((bank) => {
+    const bankBookForOne = buildCashOrBankBookSheet(ds, ext, 'BANK', bank.id);
+    const balP = toPaise(bankBookForOne.totalsRow?.Running_Balance ?? 0);
+    const last4 = bank.account_number.trim().slice(-4);
+    return {
+      group: 'Current Assets',
+      ledger: `${bank.bank_name.trim()} — A/c ${last4}`,
+      drP: balP >= 0 ? balP : 0,
+      crP: balP < 0 ? Math.abs(balP) : 0,
+      balP,
+    };
+  });
+
   // 1. Trial Balance rows (period closing balances + reconciling Opening Capital/Equity)
   const tbLedgers: Array<{ group: string; ledger: string; drP: number; crP: number }> = [
     {
@@ -2477,12 +2633,16 @@ export async function buildFinalAccountsSheets(
       drP: closingCashP >= 0 ? closingCashP : 0,
       crP: closingCashP < 0 ? Math.abs(closingCashP) : 0,
     },
-    {
-      group: 'Current Assets',
-      ledger: 'Bank / UPI Accounts',
-      drP: closingBankP >= 0 ? closingBankP : 0,
-      crP: closingBankP < 0 ? Math.abs(closingBankP) : 0,
-    },
+    ...(perBankLines.length > 0
+      ? perBankLines.map(({ group, ledger, drP, crP }) => ({ group, ledger, drP, crP }))
+      : [
+          {
+            group: 'Current Assets',
+            ledger: 'Bank / UPI Accounts',
+            drP: closingBankP >= 0 ? closingBankP : 0,
+            crP: closingBankP < 0 ? Math.abs(closingBankP) : 0,
+          },
+        ]),
     {
       group: 'Current Liabilities',
       ledger: 'Sundry Creditors (Suppliers)',
@@ -2620,7 +2780,9 @@ export async function buildFinalAccountsSheets(
     { group: 'Assets', head: 'Closing Stock', amtP: stockStats.closingStockValueP },
     { group: 'Assets', head: 'Sundry Debtors (Receivable)', amtP: Math.max(0, debtorsCloseDrP) },
     { group: 'Assets', head: 'Cash-in-Hand', amtP: Math.max(0, closingCashP) },
-    { group: 'Assets', head: 'Bank / UPI Balance', amtP: Math.max(0, closingBankP) },
+    ...(perBankLines.length > 0
+      ? perBankLines.map((b) => ({ group: 'Assets', head: b.ledger, amtP: Math.max(0, b.balP) }))
+      : [{ group: 'Assets', head: 'Bank / UPI Balance', amtP: Math.max(0, closingBankP) }]),
     ...(gstr3b.netPayableP < 0
       ? [{ group: 'Assets', head: 'Net GST ITC Receivable', amtP: Math.abs(gstr3b.netPayableP) }]
       : []),

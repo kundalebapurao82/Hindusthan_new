@@ -316,6 +316,8 @@ export interface NormalizedPaymentRecord {
   partyName: string;
   partyGstin: string;
   partyState: string;
+  bankAccountId: string | null;
+  bankAccountLabel: string;
   paidAt: Date;
   mode: string;
   cashBankLedger: string;
@@ -1271,6 +1273,9 @@ export async function loadAccountingDataset(
       include: {
         party: { select: { id: true, firm_name: true, gstin: true, state: true } },
         invoice: { select: { invoice_no: true } },
+        bank_account: {
+          select: { id: true, bank_name: true, account_number: true },
+        },
         allocations: {
           orderBy: { created_at: 'asc' },
           select: {
@@ -1368,6 +1373,14 @@ export async function loadAccountingDataset(
     const againstInvoiceNo =
       invNoList.length > 0 ? invNoList.join(', ') : p.invoice?.invoice_no ?? 'On Account';
 
+    const isCash = p.mode.trim().toUpperCase() === 'CASH';
+    const ba = (p as { bank_account?: { id: string; bank_name: string; account_number: string } | null }).bank_account;
+    const bankAccountLabel = isCash
+      ? config.cashLedger
+      : ba
+        ? `${ba.bank_name.trim()} (${ba.account_number.trim().slice(-4)})`
+        : config.bankLedger;
+
     return {
       id: p.id,
       receiptNo,
@@ -1380,9 +1393,11 @@ export async function loadAccountingDataset(
       partyName: p.party.firm_name,
       partyGstin: p.party.gstin.trim().toUpperCase(),
       partyState: canonicalStateName(p.party.state),
+      bankAccountId: ba?.id ?? (p as { bank_account_id?: string | null }).bank_account_id ?? null,
+      bankAccountLabel,
       paidAt: p.paid_at,
       mode: p.mode,
-      cashBankLedger: p.mode.trim().toUpperCase() === 'CASH' ? config.cashLedger : config.bankLedger,
+      cashBankLedger: bankAccountLabel,
       amountP: toPaise(p.amount),
       reference: p.reference ?? '',
       notes: p.notes ?? '',

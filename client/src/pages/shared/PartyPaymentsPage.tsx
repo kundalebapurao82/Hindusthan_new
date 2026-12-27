@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -66,6 +67,17 @@ interface PaymentAllocationItem {
   allocated_amount: number;
 }
 
+interface BankAccountOption {
+  id: string;
+  bank_name: string;
+  account_number: string;
+  branch_name: string;
+  ifsc_code: string;
+  label: string;
+  is_default: boolean;
+  is_active: boolean;
+}
+
 interface PaymentHistoryItem {
   id: string;
   receipt_no: string | null;
@@ -73,6 +85,15 @@ interface PaymentHistoryItem {
   party_name: string;
   party_mobile: string;
   invoice_id: string | null;
+  bank_account_id?: string | null;
+  bank_account?: {
+    id: string;
+    bank_name: string;
+    account_number: string;
+    branch_name: string;
+    ifsc_code: string;
+    label: string;
+  } | null;
   amount: number;
   unallocated_amount: number;
   mode: string;
@@ -208,6 +229,7 @@ export function PartyPaymentsPage() {
   const [amountInput, setAmountInput] = useState('');
   const [paidDate, setPaidDate] = useState(todayLocalYmd());
   const [payMode, setPayMode] = useState<string>('UPI');
+  const [bankAccountId, setBankAccountId] = useState<string>('');
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
@@ -229,6 +251,22 @@ export function PartyPaymentsPage() {
     queryFn: () =>
       apiFetch<PartySummariesResponse>('/api/payments/party-summaries'),
   });
+
+  const bankAccountsQuery = useQuery({
+    queryKey: ['bank-accounts', 'active'],
+    queryFn: () => apiFetch<{ bank_accounts: BankAccountOption[] }>('/api/bank-accounts'),
+  });
+  const bankAccounts = bankAccountsQuery.data?.bank_accounts ?? [];
+  const defaultBankId = useMemo(
+    () => bankAccounts.find((b) => b.is_default)?.id ?? bankAccounts[0]?.id ?? '',
+    [bankAccounts]
+  );
+
+  useEffect(() => {
+    if (receiveOpen && payMode !== 'CASH' && !bankAccountId && defaultBankId) {
+      setBankAccountId(defaultBankId);
+    }
+  }, [receiveOpen, payMode, bankAccountId, defaultBankId]);
 
   // Filtered list for Tab 1
   const summaryQs = useMemo(() => {
@@ -309,6 +347,7 @@ export function PartyPaymentsPage() {
     setAmountInput('');
     setPaidDate(todayLocalYmd());
     setPayMode('UPI');
+    setBankAccountId(defaultBankId);
     setReference('');
     setNotes('');
     setModalError(null);
@@ -323,6 +362,7 @@ export function PartyPaymentsPage() {
   const invalidateAfterPaymentChange = () => {
     void queryClient.invalidateQueries({ queryKey: ['party-payment-summaries'] });
     void queryClient.invalidateQueries({ queryKey: ['party-payments'] });
+    void queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
     void queryClient.invalidateQueries({ queryKey: ['sales-invoices'] });
     void queryClient.invalidateQueries({ queryKey: ['invoice-payments'] });
     void queryClient.invalidateQueries({ queryKey: ['accounting-overview'] });
@@ -337,6 +377,7 @@ export function PartyPaymentsPage() {
           party_id: selectedPartyId,
           amount: Number(amountInput),
           mode: payMode,
+          bank_account_id: payMode === 'CASH' ? null : bankAccountId || null,
           paid_at: paidDate || todayLocalYmd(),
           reference: reference.trim() || null,
           notes: notes.trim() || null,
@@ -846,7 +887,7 @@ export function PartyPaymentsPage() {
             </div>
 
             <div className="overflow-x-auto border border-slate-200 rounded-xl">
-              <table className="w-full text-left border-collapse min-w-[960px]">
+              <table className="w-full text-left border-collapse min-w-[1060px]">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     <th className="py-2.5 px-3">Date</th>
@@ -854,6 +895,7 @@ export function PartyPaymentsPage() {
                     <th className="py-2.5 px-3">Party</th>
                     <th className="py-2.5 px-3 text-right">Amount (₹)</th>
                     <th className="py-2.5 px-3">Mode</th>
+                    <th className="py-2.5 px-3">Bank Account</th>
                     <th className="py-2.5 px-3">Reference / UTR</th>
                     <th className="py-2.5 px-3">Adjusted Against Bills</th>
                     <th className="py-2.5 px-3">Notes</th>
@@ -863,10 +905,10 @@ export function PartyPaymentsPage() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs sm:text-[13px]">
                   {historyQuery.isLoading ? (
-                    <TableRowsSkeleton cols={10} rows={6} />
+                    <TableRowsSkeleton cols={11} rows={6} />
                   ) : payments.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="py-10 text-center text-sm text-slate-500">
+                      <td colSpan={11} className="py-10 text-center text-sm text-slate-500">
                         No payment receipts found for the selected filters.
                       </td>
                     </tr>
@@ -893,6 +935,15 @@ export function PartyPaymentsPage() {
                           >
                             {p.mode_label}
                           </span>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap text-xs text-slate-700">
+                          {p.mode.toUpperCase() === 'CASH' ? (
+                            <span className="text-slate-500">Cash</span>
+                          ) : p.bank_account ? (
+                            <span className="font-medium text-slate-800">{p.bank_account.label}</span>
+                          ) : (
+                            <span className="text-slate-400">Bank / UPI</span>
+                          )}
                         </td>
                         <td className="py-3 px-3 font-mono text-xs text-slate-600">
                           {p.reference || '—'}
@@ -1147,7 +1198,13 @@ export function PartyPaymentsPage() {
                     </label>
                     <select
                       value={payMode}
-                      onChange={(e) => setPayMode(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setPayMode(next);
+                        if (next !== 'CASH' && !bankAccountId && defaultBankId) {
+                          setBankAccountId(defaultBankId);
+                        }
+                      }}
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]"
                     >
                       {STANDARD_MODES.map((m) => (
@@ -1158,6 +1215,45 @@ export function PartyPaymentsPage() {
                     </select>
                   </div>
                 </div>
+
+                {payMode !== 'CASH' && (
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-semibold text-slate-600">
+                        Deposited Into Bank Account
+                      </label>
+                      {isAdmin && bankAccounts.length === 0 && (
+                        <Link
+                          to="/admin/settings"
+                          className="text-[11px] font-semibold text-[#C2410C] hover:underline"
+                        >
+                          + Add bank in Settings
+                        </Link>
+                      )}
+                    </div>
+                    {bankAccounts.length > 0 ? (
+                      <select
+                        value={bankAccountId}
+                        onChange={(e) => setBankAccountId(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]"
+                      >
+                        <option value="">General Bank / UPI (Unspecified)</option>
+                        {bankAccounts.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.bank_name} — ••••{b.account_number.slice(-4)}
+                            {b.branch_name ? ` (${b.branch_name})` : ''}
+                            {b.is_default ? ' ★ Default' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        No bank accounts configured yet. Payment will post to general Bank / UPI ledger.
+                        {isAdmin ? ' Add accounts in Settings → Bank Accounts.' : ''}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">

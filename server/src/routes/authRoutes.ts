@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { requireAuth } from '../middleware/auth';
 import { createRateLimiter } from '../middleware/rateLimit';
 import {
+  authenticateWithGoogle,
   completeUserProfile,
   getCurrentUserProfile,
   loginUser,
   registerShop,
+  registerShopWithGoogle,
   requestPasswordOtp,
   resetPasswordWithOtp,
   verifyPasswordOtp,
@@ -60,6 +62,41 @@ authRouter.post('/login', loginRateLimiter, async (req, res, next) => {
     const { token, user } = await loginUser(parsed.username, parsed.password);
     setAuthCookie(res, token);
     res.json({
+      user: {
+        ...user,
+        permissions: await getRolePermissions(user.role, user.tenant_id),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+authRouter.post('/google', loginRateLimiter, async (req, res, next) => {
+  try {
+    const result = await authenticateWithGoogle(req.body);
+    if (result.status === 'LOGGED_IN') {
+      setAuthCookie(res, result.token);
+      res.json({
+        status: 'LOGGED_IN',
+        user: {
+          ...result.user,
+          permissions: await getRolePermissions(result.user.role, result.user.tenant_id),
+        },
+      });
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+authRouter.post('/google/register-shop', registerRateLimiter, async (req, res, next) => {
+  try {
+    const { token, user } = await registerShopWithGoogle(req.body);
+    setAuthCookie(res, token);
+    res.status(201).json({
       user: {
         ...user,
         permissions: await getRolePermissions(user.role, user.tenant_id),

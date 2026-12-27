@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api';
 import { useBackClose } from '../hooks/useBackClose';
 import { fmtInr } from '../lib/invoiceSummary';
 import { usePermission } from '../lib/permissions';
+import { useAuthStore } from '../stores/authStore';
 import { formatIstDateTime } from '../utils/orderStatus';
 
 export interface InvoiceBalance {
@@ -34,6 +36,14 @@ const MODES = [
   ['CHEQUE', 'Cheque'],
 ] as const;
 
+interface BankAccountOption {
+  id: string;
+  bank_name: string;
+  account_number: string;
+  branch_name: string;
+  is_default: boolean;
+}
+
 interface PaymentsResponse {
   payments: Array<{
     id: string;
@@ -44,6 +54,7 @@ interface PaymentsResponse {
     reference: string | null;
     paid_at: string;
     recorded_by?: string;
+    bank_account?: { label: string } | null;
   }>;
   balance: InvoiceBalance | null;
 }
@@ -51,9 +62,12 @@ interface PaymentsResponse {
 /** Payments received against one invoice, with a form to record another. */
 export function RecordPaymentModal({ invoice, onClose }: { invoice: { id: string; invoice_no: string } | null; onClose: () => void }) {
   const queryClient = useQueryClient();
+  const user = useAuthStore((s) => s.user);
+  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
   const canRecord = usePermission('payments.record');
   const [amount, setAmount] = useState('');
   const [mode, setMode] = useState('UPI');
+  const [bankAccountId, setBankAccountId] = useState('');
   const [reference, setReference] = useState('');
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   useBackClose(Boolean(invoice), onClose);
@@ -64,11 +78,33 @@ export function RecordPaymentModal({ invoice, onClose }: { invoice: { id: string
     queryFn: () => apiFetch<PaymentsResponse>(`/api/invoices/${invoice!.id}/payments`),
   });
 
+  const bankAccountsQuery = useQuery({
+    queryKey: ['bank-accounts', 'active'],
+    enabled: Boolean(invoice),
+    queryFn: () => apiFetch<{ bank_accounts: BankAccountOption[] }>('/api/bank-accounts'),
+  });
+  const bankAccounts = bankAccountsQuery.data?.bank_accounts ?? [];
+  const defaultBankId = useMemo(
+    () => bankAccounts.find((b) => b.is_default)?.id ?? bankAccounts[0]?.id ?? '',
+    [bankAccounts]
+  );
+
+  useEffect(() => {
+    if (invoice && mode !== 'CASH' && !bankAccountId && defaultBankId) {
+      setBankAccountId(defaultBankId);
+    }
+  }, [invoice, mode, bankAccountId, defaultBankId]);
+
   const record = useMutation({
     mutationFn: () =>
       apiFetch(`/api/invoices/${invoice!.id}/payments`, {
         method: 'POST',
-        body: JSON.stringify({ amount: Number(amount), mode, reference: reference.trim() || null }),
+        body: JSON.stringify({
+          amount: Number(amount),
+          mode,
+          bank_account_id: mode === 'CASH' ? null : bankAccountId || null,
+          reference: reference.trim() || null,
+        }),
       }),
     onSuccess: () => {
       setAmount('');
@@ -78,6 +114,7 @@ export function RecordPaymentModal({ invoice, onClose }: { invoice: { id: string
       void queryClient.invalidateQueries({ queryKey: ['sales-invoices'] });
       void queryClient.invalidateQueries({ queryKey: ['party-payment-summaries'] });
       void queryClient.invalidateQueries({ queryKey: ['party-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['accounting-overview'] });
       void queryClient.invalidateQueries({ queryKey: ['accounting-preview'] });
     },
@@ -132,6 +169,7 @@ export function RecordPaymentModal({ invoice, onClose }: { invoice: { id: string
                       </span>
                     ) : null}
                     {formatIstDateTime(p.paid_at)} • {p.mode.replace('_', ' ')}
+                    {p.bank_account?.label ? ` • ${p.bank_account.label}` : ''}
                     {p.reference ? ` • ${p.reference}` : ''}
                     {p.is_lump_sum ? (
                       <span className="ml-1.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
@@ -159,7 +197,17 @@ export function RecordPaymentModal({ invoice, onClose }: { invoice: { id: string
               </label>
               <label className="block">
                 <span className="block font-semibold text-slate-600 mb-0.5">Mode</span>
-                <select className="w-full px-2 py-1.5 border border-slate-300 rounded-lg bg-white" value={mode} onChange={(e) => setMode(e.target.value)}>
+                <select
+                  className="w-full px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  value={mode}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setMode(next);
+                    if (next !== 'CASH' && !bankAccountId && defaultBankId) {
+                      setBankAccountId(defaultBankId);
+                    }
+                  }}
+                >
                   {MODES.map(([v, l]) => (
                     <option key={v} value={v}>
                       {l}
@@ -171,6 +219,38 @@ export function RecordPaymentModal({ invoice, onClose }: { invoice: { id: string
                 <span className="block font-semibold text-slate-600 mb-0.5">Reference</span>
                 <input className="w-full px-2 py-1.5 border border-slate-300 rounded-lg" maxLength={120} value={reference} onChange={(e) => setReference(e.target.value)} />
               </label>
+              {mode !== 'CASH' && (
+                <div className="col-span-3">
+                  <div className="flex items-center justify-between mb-0.5">
+                    <span className="font-semibold text-slate-600">Deposited Into Bank Account</span>
+                    {isAdmin && bankAccounts.length === 0 && (
+                      <Link to="/admin/settings" className="text-[11px] font-semibold text-[#C2410C] hover:underline">
+                        + Add bank in Settings
+                      </Link>
+                    )}
+                  </div>
+                  {bankAccounts.length > 0 ? (
+                    <select
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      value={bankAccountId}
+                      onChange={(e) => setBankAccountId(e.target.value)}
+                    >
+                      <option value="">General Bank / UPI (Unspecified)</option>
+                      {bankAccounts.map((bk) => (
+                        <option key={bk.id} value={bk.id}>
+                          {bk.bank_name} — ••••{bk.account_number.slice(-4)}
+                          {bk.branch_name ? ` (${bk.branch_name})` : ''}
+                          {bk.is_default ? ' ★ Default' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                      No bank accounts added yet. Payment will post to general Bank / UPI ledger.
+                    </p>
+                  )}
+                </div>
+              )}
               {amount.trim() !== '' && !valid && (
                 <p className="col-span-3 text-red-600">Enter an amount above 0 and up to the balance of {fmtInr(b.balance)}.</p>
               )}

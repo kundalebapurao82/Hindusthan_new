@@ -98,6 +98,7 @@ interface OverviewResponse {
   availableGstRates: number[];
   parties: Array<{ id: string; label: string }>;
   suppliers: Array<{ id: string; label: string }>;
+  bankAccounts?: Array<{ id: string; label: string; is_default: boolean }>;
   companies: Array<{ id: string; label: string }>;
   categories: Array<{ id: string; label: string }>;
   cities: string[];
@@ -276,6 +277,7 @@ export function AccountingReportsPage() {
   const [accountGroup, setAccountGroup] = useState<'ALL' | 'DEBTORS' | 'CREDITORS'>('ALL');
   const [partyId, setPartyId] = useState<string>('');
   const [supplierId, setSupplierId] = useState<string>('');
+  const [bankAccountId, setBankAccountId] = useState<string>('');
   const [cityFilter, setCityFilter] = useState<string>('');
   const [stateFilter, setStateFilter] = useState<string>('');
   const [companyId, setCompanyId] = useState<string>('');
@@ -328,6 +330,7 @@ export function AccountingReportsPage() {
     setAccountGroup('ALL');
     setPartyId('');
     setSupplierId('');
+    setBankAccountId('');
     setCityFilter('');
     setStateFilter('');
     setCompanyId('');
@@ -345,6 +348,7 @@ export function AccountingReportsPage() {
     if (accountGroup !== 'ALL') c += 1;
     if (partyId) c += 1;
     if (supplierId) c += 1;
+    if (bankAccountId) c += 1;
     if (cityFilter) c += 1;
     if (stateFilter) c += 1;
     if (companyId) c += 1;
@@ -361,6 +365,7 @@ export function AccountingReportsPage() {
     accountGroup,
     partyId,
     supplierId,
+    bankAccountId,
     cityFilter,
     stateFilter,
     companyId,
@@ -380,6 +385,7 @@ export function AccountingReportsPage() {
     if (accountGroup !== 'ALL') sp.set('accountGroup', accountGroup);
     if (partyId) sp.set('partyId', partyId);
     if (supplierId) sp.set('supplierId', supplierId);
+    if (bankAccountId) sp.set('bankAccountId', bankAccountId);
     if (cityFilter) sp.set('city', cityFilter);
     if (stateFilter) sp.set('state', stateFilter);
     if (companyId) sp.set('companyId', companyId);
@@ -401,6 +407,7 @@ export function AccountingReportsPage() {
     accountGroup,
     partyId,
     supplierId,
+    bankAccountId,
     cityFilter,
     stateFilter,
     companyId,
@@ -733,6 +740,22 @@ export function AccountingReportsPage() {
               />
             </div>
             <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Bank Account</label>
+              <CustomSelect
+                label="Bank Account"
+                value={bankAccountId}
+                onChange={setBankAccountId}
+                searchable
+                options={[
+                  { value: '', label: 'All Bank Accounts' },
+                  ...(overview?.bankAccounts ?? []).map((b) => ({
+                    value: b.id,
+                    label: b.is_default ? `${b.label} ★` : b.label,
+                  })),
+                ]}
+              />
+            </div>
+            <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Export Format</label>
               <CustomSelect
                 label="Format"
@@ -1026,6 +1049,26 @@ export function AccountingReportsPage() {
             onPreview={() => openPreview('bank-book')}
             onExcel={() => handleExportReport('bank-book', 'xlsx')}
             onPdf={() => handleExportReport('bank-book', 'pdf')}
+            extra={
+              (overview?.bankAccounts?.length ?? 0) > 0 ? (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={bankAccountId}
+                    onChange={(e) => setBankAccountId(e.target.value)}
+                    aria-label="Filter Bank Book by Bank Account"
+                    className="h-7 px-2 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-700"
+                  >
+                    <option value="">All Bank Accounts</option>
+                    {(overview?.bankAccounts ?? []).map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.label}
+                        {b.is_default ? ' ★' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : undefined
+            }
           />
           <ReportCard
             icon={FileSpreadsheet}

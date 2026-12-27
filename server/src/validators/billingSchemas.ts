@@ -146,6 +146,7 @@ export const billFinalizeSchema = z.object({
 export const recordPaymentSchema = z.object({
   amount: money('Amount').refine((v) => v > 0, 'Amount must be greater than 0'),
   mode: z.enum(PAYMENT_MODES),
+  bank_account_id: optionalText(64),
   reference: optionalText(120),
   notes: optionalText(300),
   paid_at: z
@@ -159,6 +160,7 @@ export const recordPartyPaymentSchema = z.object({
   party_id: z.string().trim().min(1, 'Please select a retailer (party)'),
   amount: money('Amount').refine((v) => v > 0, 'Amount must be greater than 0'),
   mode: z.enum(PAYMENT_MODES),
+  bank_account_id: optionalText(64),
   paid_at: z
     .string()
     .trim()

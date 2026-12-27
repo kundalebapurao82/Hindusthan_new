@@ -148,3 +148,20 @@ export const otpResetSchema = z.object({
     .min(8, 'Password must be at least 8 characters')
     .max(100, 'Password is too long'),
 });
+
+export const googleAuthSchema = z.object({
+  idToken: z.string().trim().min(20, 'Google credential is required'),
+});
+
+export const googleRegisterShopSchema = z.object({
+  googleSignupToken: z
+    .string()
+    .trim()
+    .min(20, 'Google signup session expired. Please sign in with Google again.'),
+  shopName: z.string().trim().min(2, 'Shop / firm name is required').max(150),
+  ownerName: z.string().trim().min(2, 'Full name is required').max(120),
+  mobile: mobileSchema,
+  state: z.string().trim().min(2, 'State is required').max(80),
+  gstin: gstinSchema.optional(),
+  address: z.string().trim().min(5, 'Shop address is required').max(500),
+});

@@ -50,6 +50,7 @@ function parseFilters(query: Record<string, unknown>) {
     to: s('to'),
     partyId: s('partyId'),
     supplierId: s('supplierId'),
+    bankAccountId: s('bankAccountId'),
     accountGroup: s('accountGroup'),
     city: s('city'),
     state: s('state'),

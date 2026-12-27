@@ -113,8 +113,14 @@ export const purchaseCreateSchema = z.object({
 export const supplierPaymentSchema = z.object({
   supplier_id: z.string().uuid('Valid supplier is required'),
   purchase_invoice_id: z.string().uuid().optional().nullable(),
+  bank_account_id: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
   amount: z.coerce.number().finite().positive('Amount must be greater than 0').max(100_000_000),
-  mode: z.enum(['CASH', 'UPI', 'NEFT', 'RTGS', 'CHEQUE', 'BANK']),
+  mode: z.enum(['CASH', 'UPI', 'NET_BANKING', 'NEFT', 'RTGS', 'IMPS', 'CHEQUE', 'BANK']),
   reference: z.string().trim().max(120).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
   paid_at: z.string().trim().optional(),
@@ -148,10 +154,25 @@ export const debitNoteCreateSchema = z.object({
 
 export const expenseCreateSchema = z.object({
   expense_date: z.string().trim().min(4, 'Expense date is required'),
-  category: z.enum(['FREIGHT', 'RENT', 'SALARY', 'ELECTRICITY', 'PACKING', 'OFFICE', 'OTHER']),
+  category: z.enum([
+    'FREIGHT',
+    'RENT',
+    'SALARY',
+    'ELECTRICITY',
+    'VEHICLE',
+    'PACKING',
+    'OFFICE',
+    'OTHER',
+  ]),
   vendor_name: z.string().trim().max(160).optional().nullable(),
   vendor_gstin: gstinSchema.optional().nullable().transform((v) => (v ? v : null)),
-  payment_mode: z.enum(['CASH', 'BANK', 'UPI']),
+  payment_mode: z.enum(['CASH', 'BANK', 'UPI', 'CHEQUE']),
+  bank_account_id: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
   taxable_amount: z.coerce.number().finite().positive('Amount must be greater than 0').max(100_000_000),
   gst_pct: z.coerce.number().finite().min(0).max(40).default(0),
   supply_type: z.enum(['INTRA', 'INTER']).default('INTRA'),

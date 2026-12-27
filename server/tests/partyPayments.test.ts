@@ -275,6 +275,8 @@ describe('Party Payments (FIFO Lump-Sum, Excel Exports & Full Audit Reconciliati
     });
 
     patch(prisma.rolePermission, 'findMany', async () => []);
+    patch(prisma.bankAccount, 'findFirst', async () => null);
+    patch(prisma.bankAccount, 'findMany', async () => []);
 
     patch(prisma.shopSettings, 'findUnique', async ({ where }: { where: { tenant_id?: string } }) => ({
       id: 'settings-1',
@@ -644,7 +646,7 @@ describe('Party Payments (FIFO Lump-Sum, Excel Exports & Full Audit Reconciliati
     await histWb.xlsx.load(Buffer.from(await histXlsxRes.arrayBuffer()) as unknown as Parameters<typeof histWb.xlsx.load>[0]);
     const histWs = histWb.worksheets[0];
     assert.equal(histWs.getRow(4).getCell(4).value, 80000); // Totals Row Amount Received
-    assert.equal(histWs.getRow(4).getCell(8).value, 5000); // Totals Row Unallocated Advance
+    assert.equal(histWs.getRow(4).getCell(9).value, 5000); // Totals Row Unallocated Advance (shifted +1 for Bank Account column)
 
     // 6. RBAC: Worker cannot delete payment; Admin delete reverses cleanly and reopens invoices
     const workerDel = await fetch(`${baseUrl}/api/payments/${body2.payment.id}`, {

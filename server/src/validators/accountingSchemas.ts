@@ -74,6 +74,7 @@ export const accountingFiltersSchema = z.object({
   to: z.string().trim().optional(),
   partyId: z.string().trim().optional(),
   supplierId: z.string().trim().optional(),
+  bankAccountId: z.string().trim().optional(),
   accountGroup: z.enum(['ALL', 'DEBTORS', 'CREDITORS']).default('ALL'),
   city: z.string().trim().optional(),
   state: z.string().trim().optional(),
@@ -92,7 +93,7 @@ export const accountingFiltersSchema = z.object({
       return Number.isFinite(n) && n >= 0 ? n : undefined;
     }),
   paymentMode: z
-    .enum(['ALL', 'CASH', 'UPI', 'BANK', 'NEFT', 'RTGS', 'CHEQUE'])
+    .enum(['ALL', 'CASH', 'UPI', 'NET_BANKING', 'BANK', 'NEFT', 'RTGS', 'CHEQUE'])
     .default('ALL'),
   voucherType: z
     .enum([

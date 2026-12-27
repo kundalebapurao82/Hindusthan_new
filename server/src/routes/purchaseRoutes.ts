@@ -1,9 +1,11 @@
+import { Role } from '@prisma/client';
 import { Router } from 'express';
 import multer from 'multer';
 import {
   requireAuth,
   requirePermission,
   requireProfileCompleted,
+  requireRole,
   requireTenant,
 } from '../middleware/auth';
 import { parseFactoryPurchaseFile } from '../services/purchaseParserService';
@@ -15,11 +17,15 @@ import {
   createPurchaseBill,
   createSupplierRecord,
   deleteExpense,
+  deleteSupplierPayment,
   deleteSupplierRecord,
+  exportSupplierPaymentsExcel,
   getPurchaseDetail,
   listDebitNotes,
   listExpenses,
+  listFactoryPayableSummaries,
   listPurchases,
+  listSupplierPayments,
   listSuppliers,
   listVariantOptionsForPurchase,
   recordSupplierPayment,
@@ -61,6 +67,108 @@ purchaseRouter.get('/variants', requirePermission('purchases.view', 'purchases.m
     next(err);
   }
 });
+
+// Dedicated Factory Purchase Payments endpoints (must be registered BEFORE /:id)
+purchaseRouter.get(
+  '/payments/summaries',
+  requirePermission('purchases.view', 'purchases.manage'),
+  async (req, res, next) => {
+    try {
+      const rawStatus = qStr(req.query.status)?.toUpperCase();
+      const status =
+        rawStatus === 'DUE' || rawStatus === 'SETTLED' || rawStatus === 'ADVANCE'
+          ? rawStatus
+          : 'ALL';
+      res.json(
+        await listFactoryPayableSummaries(req.tenantId!, {
+          q: qStr(req.query.q),
+          status,
+        })
+      );
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchaseRouter.get(
+  '/payments/export.xlsx',
+  requirePermission('purchases.view', 'purchases.manage'),
+  async (req, res, next) => {
+    try {
+      const { buffer, filename } = await exportSupplierPaymentsExcel(req.tenantId!, {
+        supplierId: qStr(req.query.supplierId),
+        purchaseInvoiceId: qStr(req.query.purchaseInvoiceId),
+        invoiceNo: qStr(req.query.invoiceNo),
+        bankAccountId: qStr(req.query.bankAccountId),
+        mode: qStr(req.query.mode),
+        from: qStr(req.query.from),
+        to: qStr(req.query.to),
+        q: qStr(req.query.q),
+      });
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', String(buffer.length));
+      res.end(buffer);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchaseRouter.get(
+  '/payments',
+  requirePermission('purchases.view', 'purchases.manage'),
+  async (req, res, next) => {
+    try {
+      const payments = await listSupplierPayments(req.tenantId!, {
+        supplierId: qStr(req.query.supplierId),
+        purchaseInvoiceId: qStr(req.query.purchaseInvoiceId),
+        invoiceNo: qStr(req.query.invoiceNo),
+        bankAccountId: qStr(req.query.bankAccountId),
+        mode: qStr(req.query.mode),
+        from: qStr(req.query.from),
+        to: qStr(req.query.to),
+        q: qStr(req.query.q),
+      });
+      res.json({ payments });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchaseRouter.post(
+  '/payments',
+  requirePermission('purchases.manage', 'suppliers.manage'),
+  async (req, res, next) => {
+    try {
+      const payment = await recordSupplierPayment(req.tenantId!, req.authUser!.id, req.body);
+      res.status(201).json({ payment });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchaseRouter.delete(
+  '/payments/:id',
+  requireRole(Role.ADMIN),
+  async (req, res, next) => {
+    try {
+      res.json(
+        await deleteSupplierPayment(req.tenantId!, String(req.params.id), req.authUser!.id)
+      );
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 purchaseRouter.post(
   '/parse-file',

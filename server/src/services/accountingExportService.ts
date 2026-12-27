@@ -447,6 +447,7 @@ export function buildReceiptVouchersSheet(ds: LoadedAccountingDataset): TableShe
     { key: 'Against_Invoice_No', label: 'Against_Invoice_No', kind: 'text' },
     { key: 'Payment_Mode', label: 'Payment_Mode', kind: 'text' },
     { key: 'Cash_Bank_Ledger', label: 'Cash_Bank_Ledger', kind: 'text' },
+    { key: 'Bank_Account', label: 'Bank_Account', kind: 'text' },
     { key: 'Amount_Received', label: 'Amount_Received', kind: 'currency' },
     { key: 'Unallocated_Advance', label: 'Unallocated_Advance', kind: 'currency' },
     { key: 'Reference_UTR_Cheque', label: 'Reference_UTR_Cheque', kind: 'text' },
@@ -476,6 +477,7 @@ export function buildReceiptVouchersSheet(ds: LoadedAccountingDataset): TableShe
       Against_Invoice_No: p.againstInvoiceNo,
       Payment_Mode: p.mode,
       Cash_Bank_Ledger: p.cashBankLedger,
+      Bank_Account: p.bankAccountLabel || p.cashBankLedger,
       Amount_Received: toRupees(p.amountP),
       Unallocated_Advance: toRupees(p.unallocatedAmountP),
       Reference_UTR_Cheque: p.reference,
@@ -1999,6 +2001,13 @@ export async function getAccountingOverview(tenantId: string, filters: Accountin
       id: s.id,
       label: s.is_active ? s.firm_name : `${s.firm_name} (inactive)`,
     })),
+    bankAccounts: extData.bankAccounts
+      .filter((b) => b.is_active)
+      .map((b) => ({
+        id: b.id,
+        label: `${b.bank_name.trim()} (${b.account_number.trim().slice(-4)})`,
+        is_default: b.is_default,
+      })),
     companies: companies.map((c) => ({ id: c.id, label: c.name })),
     categories: categories.map((c) => ({ id: c.id, label: c.name })),
     cities: [...citySet].sort(),
@@ -2138,7 +2147,7 @@ async function resolveSheetsForReport(
     case 'bank-book': {
       const ext = await loadExtendedAccountingData(ds, filters);
       return {
-        sheets: [buildCashOrBankBookSheet(ds, ext, 'BANK')],
+        sheets: [buildCashOrBankBookSheet(ds, ext, 'BANK', filters.bankAccountId)],
         fileBase: `Bank_UPI_Book_${periodSlug}`,
         title: 'Bank & UPI Book',
       };

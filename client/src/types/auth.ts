@@ -23,6 +23,9 @@ export interface AuthShopSettingsSummary {
 export interface AuthUser {
   id: string;
   username: string;
+  email?: string | null;
+  auth_provider?: 'LOCAL' | 'GOOGLE';
+  avatar_url?: string | null;
   role: UserRole;
   tenant_id: string | null;
   mobile: string | null;

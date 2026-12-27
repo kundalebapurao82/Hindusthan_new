@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { GoogleLogin, type CredentialResponse } from '@react-oauth/google';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -68,6 +69,34 @@ const registerShopFormSchema = z.object({
 type LoginFormValues = z.infer<typeof loginFormSchema>;
 type RegisterShopValues = z.infer<typeof registerShopFormSchema>;
 
+const googleRegisterFormSchema = z.object({
+  shopName: z.string().trim().min(2, 'Shop name is required (min 2 characters)'),
+  ownerName: z.string().trim().min(2, 'Full name is required'),
+  mobile: z
+    .string()
+    .trim()
+    .regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
+  address: z.string().trim().min(5, 'Shop address is required (min 5 characters)'),
+  state: z.string().trim().min(2, 'Select your shop state'),
+  gstin: z
+    .string()
+    .trim()
+    .optional()
+    .refine(
+      (v) => !v || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i.test(v),
+      'Enter a valid 15-character GSTIN or leave blank'
+    ),
+});
+type GoogleRegisterValues = z.infer<typeof googleRegisterFormSchema>;
+
+interface GoogleProfilePreview {
+  email: string;
+  name: string;
+  picture: string | null;
+}
+
+const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+
 const FEATURE_TILES = [
   {
     title: 'Size & Color Pack Billing',
@@ -133,26 +162,33 @@ export function LoginPage() {
 
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [registerModalOpen, setRegisterModalOpen] = useState(false);
+  const [googleSetupOpen, setGoogleSetupOpen] = useState(false);
+  const [googleSignupToken, setGoogleSignupToken] = useState('');
+  const [googleProfile, setGoogleProfile] = useState<GoogleProfilePreview | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [registerError, setRegisterError] = useState<string | null>(null);
+  const [googleSetupError, setGoogleSetupError] = useState<string | null>(null);
 
   useBackClose(loginModalOpen, () => setLoginModalOpen(false));
   useBackClose(registerModalOpen, () => setRegisterModalOpen(false));
+  useBackClose(googleSetupOpen, () => setGoogleSetupOpen(false));
 
   useEffect(() => {
-    const anyOpen = loginModalOpen || registerModalOpen;
+    const anyOpen = loginModalOpen || registerModalOpen || googleSetupOpen;
     if (!anyOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setLoginModalOpen(false);
         setRegisterModalOpen(false);
+        setGoogleSetupOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [loginModalOpen, registerModalOpen]);
+  }, [loginModalOpen, registerModalOpen, googleSetupOpen]);
 
   const loginForm = useForm<LoginFormValues>({
     resolver: zodResolver(loginFormSchema),
@@ -162,6 +198,14 @@ export function LoginPage() {
     resolver: zodResolver(registerShopFormSchema),
     defaultValues: {
       state: 'Maharashtra',
+    },
+  });
+
+  const googleSetupForm = useForm<GoogleRegisterValues>({
+    resolver: zodResolver(googleRegisterFormSchema),
+    defaultValues: {
+      state: 'Maharashtra',
+      ownerName: '',
     },
   });
 
@@ -175,13 +219,97 @@ export function LoginPage() {
   const openLoginModal = () => {
     setLoginError(null);
     setRegisterModalOpen(false);
+    setGoogleSetupOpen(false);
     setLoginModalOpen(true);
   };
 
   const openRegisterModal = () => {
     setRegisterError(null);
     setLoginModalOpen(false);
+    setGoogleSetupOpen(false);
     setRegisterModalOpen(true);
+  };
+
+  const handleGoogleCredential = async (
+    credentialResponse: CredentialResponse,
+    target: 'login' | 'register'
+  ) => {
+    const idToken = credentialResponse.credential;
+    const setErr = target === 'login' ? setLoginError : setRegisterError;
+    if (!idToken) {
+      setErr('Google did not return a credential. Please try again.');
+      return;
+    }
+    setErr(null);
+    setGoogleBusy(true);
+    try {
+      const res = await apiFetch<
+        | { status: 'LOGGED_IN'; user: AuthUser }
+        | {
+            status: 'NEEDS_SHOP_SETUP';
+            googleSignupToken: string;
+            googleProfile: GoogleProfilePreview;
+          }
+      >('/api/auth/google', {
+        method: 'POST',
+        body: JSON.stringify({ idToken }),
+      });
+
+      if (res.status === 'LOGGED_IN') {
+        setUser(res.user);
+        setLoginModalOpen(false);
+        setRegisterModalOpen(false);
+        setGoogleSetupOpen(false);
+        navigate(homePathFor(res.user.role), { replace: true });
+        return;
+      }
+
+      setGoogleSignupToken(res.googleSignupToken);
+      setGoogleProfile(res.googleProfile);
+      setGoogleSetupError(null);
+      googleSetupForm.reset({
+        shopName: '',
+        ownerName: res.googleProfile.name || '',
+        mobile: '',
+        address: '',
+        state: 'Maharashtra',
+        gstin: '',
+      });
+      setLoginModalOpen(false);
+      setRegisterModalOpen(false);
+      setGoogleSetupOpen(true);
+    } catch (err) {
+      setErr(err instanceof ApiError ? err.message : 'Unable to sign in with Google');
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const onGoogleSetupSubmit = async (values: GoogleRegisterValues) => {
+    setGoogleSetupError(null);
+    try {
+      const res = await apiFetch<{ user: AuthUser }>('/api/auth/google/register-shop', {
+        method: 'POST',
+        body: JSON.stringify({
+          googleSignupToken,
+          shopName: values.shopName,
+          ownerName: values.ownerName,
+          mobile: values.mobile,
+          state: values.state,
+          address: values.address,
+          gstin: values.gstin?.trim().toUpperCase() || undefined,
+        }),
+      });
+      setUser(res.user);
+      setGoogleSetupOpen(false);
+      setGoogleSignupToken('');
+      setGoogleProfile(null);
+      navigate(homePathFor(res.user.role), { replace: true });
+    } catch (err) {
+      setGoogleSetupError(
+        err instanceof ApiError ? err.message : 'Unable to create shop workspace'
+      );
+    }
   };
 
   const onLoginSubmit = async (values: LoginFormValues) => {
@@ -512,6 +640,26 @@ export function LoginPage() {
               </div>
             )}
 
+            {GOOGLE_CLIENT_ID && (
+              <div className="mb-4 space-y-3">
+                <div className={`flex justify-center ${googleBusy ? 'opacity-60 pointer-events-none' : ''}`}>
+                  <GoogleLogin
+                    onSuccess={(res) => void handleGoogleCredential(res, 'login')}
+                    onError={() => setLoginError('Google Sign-In failed. Please try again.')}
+                    theme="outline"
+                    size="large"
+                    text="continue_with"
+                    width="340"
+                  />
+                </div>
+                <div className="flex items-center gap-3 text-xs text-slate-400">
+                  <div className="h-px flex-1 bg-slate-200" />
+                  <span>or</span>
+                  <div className="h-px flex-1 bg-slate-200" />
+                </div>
+              </div>
+            )}
+
             <form onSubmit={loginForm.handleSubmit(onLoginSubmit)} className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Username</label>
@@ -627,6 +775,26 @@ export function LoginPage() {
             {registerError && (
               <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">
                 {registerError}
+              </div>
+            )}
+
+            {GOOGLE_CLIENT_ID && (
+              <div className="mb-4 space-y-3">
+                <div className={`flex justify-center ${googleBusy ? 'opacity-60 pointer-events-none' : ''}`}>
+                  <GoogleLogin
+                    onSuccess={(res) => void handleGoogleCredential(res, 'register')}
+                    onError={() => setRegisterError('Google Sign-In failed. Please try again.')}
+                    theme="outline"
+                    size="large"
+                    text="continue_with"
+                    width="360"
+                  />
+                </div>
+                <div className="flex items-center gap-3 text-xs text-slate-400">
+                  <div className="h-px flex-1 bg-slate-200" />
+                  <span>or</span>
+                  <div className="h-px flex-1 bg-slate-200" />
+                </div>
               </div>
             )}
 
@@ -818,6 +986,224 @@ export function LoginPage() {
                 Sign in
               </button>
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Complete Your Shop Details Modal (First-Time Google Sign-In) */}
+      {googleSetupOpen && googleProfile && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4 overflow-y-auto"
+          onClick={() => setGoogleSetupOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl p-6 sm:p-7 my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setGoogleSetupOpen(false)}
+              className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+              aria-label="Close Google shop setup"
+            >
+              <X className="h-5 w-5" />
+            </button>
+
+            <div className="mb-4">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-orange-50 px-2.5 py-1 text-[11px] font-semibold text-[#C2410C] mb-2">
+                <Store className="h-3.5 w-3.5" />
+                14-Day Free Trial Workspace
+              </div>
+              <h2 className="font-display text-xl font-bold text-slate-900">
+                Complete Your Shop Details
+              </h2>
+              <p className="text-sm text-slate-600 mt-1">
+                Finish setting up your wholesale shop — no username or password required.
+              </p>
+            </div>
+
+            {/* Verified Google Identity Banner */}
+            <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {googleProfile.picture ? (
+                  <img
+                    src={googleProfile.picture}
+                    alt={googleProfile.name || googleProfile.email}
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-full object-cover border border-emerald-200 shrink-0"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-full bg-emerald-200 text-emerald-900 font-bold flex items-center justify-center shrink-0">
+                    {(googleProfile.name || googleProfile.email).charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-slate-900 truncate">
+                    {googleProfile.name || 'Google Account'}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs text-emerald-800 truncate">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                    <span className="truncate">{googleProfile.email}</span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setGoogleSetupOpen(false);
+                  setGoogleSignupToken('');
+                  setGoogleProfile(null);
+                  setLoginModalOpen(true);
+                }}
+                className="text-[11px] font-semibold text-[#1E3A5F] hover:underline whitespace-nowrap shrink-0"
+              >
+                Use another Google account
+              </button>
+            </div>
+
+            {googleSetupError && (
+              <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">
+                {googleSetupError}
+              </div>
+            )}
+
+            <form
+              onSubmit={googleSetupForm.handleSubmit(onGoogleSetupSubmit)}
+              className="space-y-3.5"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Shop / Firm Name *
+                  </label>
+                  <div className="relative">
+                    <Building2 className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      autoFocus
+                      placeholder="e.g. Shree Laxmi Garments"
+                      {...googleSetupForm.register('shopName')}
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                    />
+                  </div>
+                  {googleSetupForm.formState.errors.shopName && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {googleSetupForm.formState.errors.shopName.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Full Name *
+                  </label>
+                  <div className="relative">
+                    <User className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="e.g. Rajesh Shah"
+                      {...googleSetupForm.register('ownerName')}
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                    />
+                  </div>
+                  {googleSetupForm.formState.errors.ownerName && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {googleSetupForm.formState.errors.ownerName.message}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Mobile Number *
+                  </label>
+                  <div className="relative">
+                    <Phone className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="tel"
+                      placeholder="10-digit mobile"
+                      {...googleSetupForm.register('mobile')}
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                    />
+                  </div>
+                  {googleSetupForm.formState.errors.mobile && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {googleSetupForm.formState.errors.mobile.message}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    State (GST) *
+                  </label>
+                  <div className="relative">
+                    <MapPin className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <select
+                      {...googleSetupForm.register('state')}
+                      className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                    >
+                      {INDIAN_STATES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {googleSetupForm.formState.errors.state && (
+                    <p className="text-xs text-red-600 mt-1">
+                      {googleSetupForm.formState.errors.state.message}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Shop Address *
+                </label>
+                <input
+                  type="text"
+                  placeholder="Full shop address, market, city"
+                  {...googleSetupForm.register('address')}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                />
+                {googleSetupForm.formState.errors.address && (
+                  <p className="text-xs text-red-600 mt-1">
+                    {googleSetupForm.formState.errors.address.message}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  GSTIN <span className="text-slate-400 font-normal">(optional)</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="27ABCDE1234F1Z5"
+                  {...googleSetupForm.register('gstin')}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                />
+                {googleSetupForm.formState.errors.gstin && (
+                  <p className="text-xs text-red-600 mt-1">
+                    {googleSetupForm.formState.errors.gstin.message}
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={googleSetupForm.formState.isSubmitting}
+                className="w-full h-10 mt-1 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-sm font-semibold transition-colors disabled:bg-slate-200 disabled:text-slate-400"
+              >
+                {googleSetupForm.formState.isSubmitting
+                  ? 'Creating Your Shop...'
+                  : 'Create My Shop Workspace'}
+              </button>
+            </form>
           </div>
         </div>
       )}

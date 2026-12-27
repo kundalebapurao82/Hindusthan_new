@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cloud, Database, FolderDown, HardDriveDownload, Image, QrCode, Save } from 'lucide-react';
 import { GstSettingsPanel } from '../../components/GstSettingsPanel';
+import { BankAccountsSettingsPanel } from '../../components/BankAccountsSettingsPanel';
 import { usePermission } from '../../lib/permissions';
 import { ApiError, apiFetch, resolveAssetUrl } from '../../lib/api';
 import { INDIAN_STATES } from '../../lib/indianStates';
@@ -598,6 +599,7 @@ export function AdminSettingsPage() {
       </>
       )}
       {canEditGst && <GstSettingsPanel />}
+      {canEditBusiness && <BankAccountsSettingsPanel />}
     </div>
   );
 }
