@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, FileMinus, Plus, Search, X } from 'lucide-react';
+import { ExternalLink, FileMinus, Plus, X } from 'lucide-react';
 import { ApiError, apiFetch } from '../../lib/api';
 import { fetchApiPdf } from '../../lib/pdfDownload';
 import { useBackClose } from '../../hooks/useBackClose';
 import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { TableRowsSkeleton } from '../../components/ui/Skeleton';
 import { BillSaveControls } from '../../components/BillSaveControls';
@@ -121,15 +122,17 @@ export function CreditNotesPage() {
       <div className="bg-white border border-slate-200/80 rounded-2xl shadow-xs p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
         <div>
           <label className="block text-xs font-semibold text-slate-600 mb-1">Search</label>
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              className="w-full h-[38px] pl-9 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
-              placeholder="Credit note or party"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-          </div>
+          <SearchAutocomplete
+            value={q}
+            onChange={setQ}
+            options={notes
+              .flatMap((n) => [
+                { value: n.credit_note_no, label: n.credit_note_no, sublabel: n.party_name, badge: 'CN' },
+                { value: n.party_name, label: n.party_name, sublabel: 'Party' },
+              ])
+              .filter((item, idx, arr) => arr.findIndex((x) => x.value === item.value) === idx)}
+            placeholder="Credit note or party"
+          />
         </div>
         <div>
           <CustomDatePicker

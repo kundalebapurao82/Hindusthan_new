@@ -27,6 +27,7 @@ import {
   supplierRouter,
 } from './routes/purchaseRoutes';
 import { guardServedUploadFile, UPLOADS_ROOT } from './services/storageService';
+import { runAsSystem } from './lib/tenantContext';
 import { HttpError } from './utils/httpError';
 
 export function createApp() {
@@ -78,10 +79,16 @@ export function createApp() {
     message: 'Too many API requests from this IP. Please slow down and try again.',
   });
 
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
+
   app.use('/api', generalApiRateLimiter);
   app.use('/api', csrfOriginGuard);
 
-  app.use('/api/auth', authRouter);
+  app.use('/api/auth', (_req, _res, next) => runAsSystem(() => next()), authRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/fulfillment', fulfillmentRouter);
   app.use('/api/pending-items', pendingRouter);

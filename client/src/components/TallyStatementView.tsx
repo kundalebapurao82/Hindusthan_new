@@ -107,9 +107,22 @@ function fmtPct(v: number | null | undefined): string {
   return `${v.toFixed(1)}%`;
 }
 
-export function TallyStatementView({ statement }: { statement: TallyStatement }) {
-  const [detailMode, setDetailMode] = useState<'detailed' | 'condensed'>('detailed');
+export function TallyStatementView({
+  statement,
+  detailMode: controlledDetailMode,
+  onDetailModeChange,
+}: {
+  statement: TallyStatement;
+  detailMode?: 'detailed' | 'condensed';
+  onDetailModeChange?: (mode: 'detailed' | 'condensed') => void;
+}) {
+  const [internalDetailMode, setInternalDetailMode] = useState<'detailed' | 'condensed'>('detailed');
   const [showPercentages, setShowPercentages] = useState(false);
+  const detailMode = controlledDetailMode ?? internalDetailMode;
+  const setDetailMode = (next: 'detailed' | 'condensed') => {
+    setInternalDetailMode(next);
+    onDetailModeChange?.(next);
+  };
   const isDetailed = detailMode === 'detailed';
 
   const isBalanced =

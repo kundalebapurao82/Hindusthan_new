@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileOutput, Plus, Search, Trash2, X, XCircle } from 'lucide-react';
+import { FileOutput, Plus, Trash2, X, XCircle } from 'lucide-react';
 import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { CustomSelect } from '../../components/ui/CustomSelect';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { TableRowsSkeleton } from '../../components/ui/Skeleton';
@@ -191,15 +192,17 @@ export function DebitNotesPage() {
       <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1">Search</label>
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="DN no, supplier..."
-              className="w-full h-10 pl-9 pr-3 text-sm border border-slate-300 rounded-xl"
-            />
-          </div>
+          <SearchAutocomplete
+            value={q}
+            onChange={setQ}
+            options={notes
+              .flatMap((n) => [
+                { value: n.debit_note_no, label: n.debit_note_no, sublabel: n.supplier_name, badge: 'DN' },
+                { value: n.supplier_name, label: n.supplier_name, sublabel: 'Supplier' },
+              ])
+              .filter((item, idx, arr) => arr.findIndex((x) => x.value === item.value) === idx)}
+            placeholder="DN no, supplier..."
+          />
         </div>
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1">From Date</label>

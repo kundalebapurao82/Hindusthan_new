@@ -9,7 +9,6 @@ import {
   Landmark,
   Plus,
   RotateCcw,
-  Search,
   Trash2,
   TrendingUp,
   Users,
@@ -19,6 +18,7 @@ import {
 import { Link } from 'react-router-dom';
 import type { BankAccountDto } from '../../components/BankAccountsSettingsPanel';
 import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { CustomSelect } from '../../components/ui/CustomSelect';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { TableRowsSkeleton } from '../../components/ui/Skeleton';
@@ -448,15 +448,17 @@ export function PurchasePaymentsPage() {
         {activeTab === 'factories' ? (
           <div className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-              <div className="relative flex-1 max-w-sm">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  value={sumQuery}
-                  onChange={(e) => setSumQuery(e.target.value)}
-                  placeholder="Search factory, city, GSTIN..."
-                  className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-xl"
-                />
-              </div>
+              <SearchAutocomplete
+                value={sumQuery}
+                onChange={setSumQuery}
+                options={allFactories.map((s) => ({
+                  value: s.firm_name,
+                  label: s.firm_name,
+                  sublabel: [s.city || s.state, s.mobile].filter(Boolean).join(' • ') || undefined,
+                }))}
+                placeholder="Search factory, city, GSTIN..."
+                className="flex-1 max-w-sm"
+              />
               <div className="flex flex-wrap gap-1.5">
                 {(
                   [

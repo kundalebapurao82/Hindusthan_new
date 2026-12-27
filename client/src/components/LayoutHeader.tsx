@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { LogOut, Menu, Plus, Settings, Sliders, User } from 'lucide-react';
+import { Keyboard, LogOut, Menu, Plus, Settings, Sliders, User } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BrandMark } from './BrandMark';
 import { ROLE_LABELS } from '../lib/constants';
@@ -13,6 +13,7 @@ interface LayoutHeaderProps {
   homeTo?: string;
   showSidebarToggle?: boolean;
   onToggleSidebar?: () => void;
+  onOpenShortcuts?: () => void;
   rightSlot?: ReactNode;
 }
 
@@ -20,6 +21,7 @@ export function LayoutHeader({
   homeTo = '/',
   showSidebarToggle = false,
   onToggleSidebar,
+  onOpenShortcuts,
   rightSlot,
 }: LayoutHeaderProps) {
   const { user, logout } = useAuthStore();
@@ -122,6 +124,18 @@ export function LayoutHeader({
                 <Plus className="w-4 h-4 shrink-0" />
                 <span className="hidden xs:inline sm:inline">New Order</span>
               </Link>
+            )}
+
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                title="Keyboard Shortcuts (Shift+?) • Go To (Alt+G)"
+                aria-label="Keyboard shortcuts"
+                className="hidden sm:inline-flex p-2 rounded-xl text-slate-500 hover:bg-slate-100 hover:text-[#1E3A5F] transition-colors"
+              >
+                <Keyboard className="w-4.5 h-4.5" />
+              </button>
             )}
 
             {user && user.role !== 'SUPER_ADMIN' && <NotificationBell />}

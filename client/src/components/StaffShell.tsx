@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { X } from 'lucide-react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useBackClose } from '../hooks/useBackClose';
+import { useTallyShortcuts } from '../hooks/useTallyShortcuts';
+import { GoToCommandPalette, KeyboardShortcutsModal } from './GoToCommandPalette';
 import { LayoutHeader } from './LayoutHeader';
 import { useAuthStore } from '../stores/authStore';
 import { userHasAnyPermission, type Permission } from '../lib/permissions';
@@ -40,12 +42,52 @@ interface StaffShellProps {
 
 export function StaffShell({ homeTo, navItems: allNavItems }: StaffShellProps) {
   const user = useAuthStore((s) => s.user);
+  const navigate = useNavigate();
   const navItems = allNavItems.filter(
     (item) => !item.anyOf || userHasAnyPermission(user, item.anyOf)
   );
   const [mobileOpen, setMobileOpen] = useState(false);
   const [desktopOpen, setDesktopOpen] = useState(true);
+  const [goToOpen, setGoToOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
+  const prefix = user?.role === 'WORKER' ? '/worker' : '/admin';
+
+  const shortcutHandlers = useMemo(
+    () => ({
+      onOpenGoTo: () => {
+        setShortcutsOpen(false);
+        setGoToOpen((v) => !v);
+      },
+      onOpenCheatSheet: () => {
+        setGoToOpen(false);
+        setShortcutsOpen((v) => !v);
+      },
+      onEscape: () => {
+        if (goToOpen) setGoToOpen(false);
+        else if (shortcutsOpen) setShortcutsOpen(false);
+        else if (mobileOpen) setMobileOpen(false);
+      },
+      onCreateOrder: userHasAnyPermission(user, ['orders.process'])
+        ? () => navigate(`${prefix}/create-order`)
+        : undefined,
+      onReceivePayment: userHasAnyPermission(user, ['payments.record', 'payments.view'])
+        ? () => navigate(`${prefix}/payments?action=receive`)
+        : undefined,
+      onExpenses: userHasAnyPermission(user, ['expenses.manage'])
+        ? () => navigate(`${prefix}/expenses`)
+        : undefined,
+      onPurchases: userHasAnyPermission(user, ['purchases.manage', 'purchases.view'])
+        ? () => navigate(`${prefix}/purchases`)
+        : undefined,
+      onAccounting: userHasAnyPermission(user, ['accounting.export'])
+        ? () => navigate(`${prefix}/accounting`)
+        : undefined,
+    }),
+    [goToOpen, shortcutsOpen, mobileOpen, navigate, prefix, user]
+  );
+
+  useTallyShortcuts(shortcutHandlers);
   useBackClose(mobileOpen, () => setMobileOpen(false));
 
   const handleToggle = () => {
@@ -103,6 +145,7 @@ export function StaffShell({ homeTo, navItems: allNavItems }: StaffShellProps) {
         homeTo={homeTo}
         showSidebarToggle
         onToggleSidebar={handleToggle}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
       <div className="flex-1 flex relative">
@@ -148,6 +191,16 @@ export function StaffShell({ homeTo, navItems: allNavItems }: StaffShellProps) {
           <Outlet />
         </main>
       </div>
+
+      <GoToCommandPalette
+        open={goToOpen}
+        onClose={() => setGoToOpen(false)}
+        navItems={navItems}
+      />
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
     </div>
   );
 }

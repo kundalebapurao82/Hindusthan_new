@@ -9,7 +9,6 @@ import {
   ImageIcon,
   Pencil,
   Plus,
-  Search,
   Tags,
   Trash2,
 } from 'lucide-react';
@@ -18,6 +17,7 @@ import { CompanyFormModal } from '../../components/CompanyFormModal';
 import { ImageGalleryModal } from '../../components/ImageGalleryModal';
 import { ProductFormModal } from '../../components/ProductFormModal';
 import { PageHeader } from '../../components/ui/PageHeader';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { CardGridSkeleton } from '../../components/ui/Skeleton';
 import { ApiError, apiFetch, resolveAssetUrl } from '../../lib/api';
 import type { CategoryDto, CompanyDto, InventoryProductDto } from '../../types/inventory';
@@ -168,16 +168,17 @@ export function AdminInventoryPage() {
         />
 
         <section className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
-          <div className="relative w-full">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Search garment brands, companies, or categories..."
-              value={companySearch}
-              onChange={(e) => setCompanySearch(e.target.value)}
-              className="w-full h-10 pl-10 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
-            />
-          </div>
+          <SearchAutocomplete
+            value={companySearch}
+            onChange={setCompanySearch}
+            options={companies.map((c) => ({
+              value: c.name,
+              label: c.name,
+              sublabel: 'Brand / Company',
+            }))}
+            placeholder="Search garment brands, companies, or categories..."
+            className="w-full"
+          />
 
           {companiesQuery.isLoading ? (
             <CardGridSkeleton count={5} colsClass="grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5" />
@@ -429,16 +430,17 @@ export function AdminInventoryPage() {
                   <Building2 className="w-5 h-5 text-slate-400" />
                 )}
               </div>
-              <div className="relative flex-1 sm:min-w-[320px]">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Search products, HSN, or colors..."
-                  value={productSearch}
-                  onChange={(e) => setProductSearch(e.target.value)}
-                  className="w-full h-10 pl-10 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
-                />
-              </div>
+              <SearchAutocomplete
+                value={productSearch}
+                onChange={setProductSearch}
+                options={products.map((p) => ({
+                  value: p.name,
+                  label: p.name,
+                  sublabel: p.hsn_code ? `HSN: ${p.hsn_code}` : undefined,
+                }))}
+                placeholder="Search products, HSN, or colors..."
+                className="flex-1 sm:min-w-[320px]"
+              />
             </div>
           </div>
         </div>

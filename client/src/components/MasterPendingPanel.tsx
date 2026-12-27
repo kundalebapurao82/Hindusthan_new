@@ -10,7 +10,6 @@ import {
   FileSpreadsheet,
   Layers,
   RotateCcw,
-  Search,
   Store,
   Table2,
   Trash2,
@@ -22,6 +21,7 @@ import { useBackClose } from '../hooks/useBackClose';
 import type { OrderStatus } from '../utils/orderStatus';
 import { ProductThumbnail } from './ImageGalleryModal';
 import { CustomSelect } from './ui/CustomSelect';
+import { SearchAutocomplete } from './ui/SearchAutocomplete';
 
 export interface MasterPendingItemDto {
   id: string;
@@ -512,16 +512,17 @@ export function MasterPendingPanel({
       {activeTab === 'sheet' ? (
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
-            <div className="relative lg:col-span-4">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Search brand, product, color, party..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-navy"
-              />
-            </div>
+            <SearchAutocomplete
+              value={search}
+              onChange={setSearch}
+              options={[
+                ...matrixFilterOptions.companies.map((c) => ({ value: c.name, label: c.name, sublabel: 'Brand' })),
+                ...matrixFilterOptions.parties.map((p) => ({ value: p.firmName, label: p.firmName, sublabel: 'Party' })),
+                ...matrixFilterOptions.products.map((pr) => ({ value: pr.name, label: pr.name, sublabel: 'Product' })),
+              ].filter((item, idx, arr) => arr.findIndex((x) => x.value === item.value) === idx)}
+              placeholder="Search brand, product, color, party..."
+              className="lg:col-span-4"
+            />
 
             <div className="lg:col-span-3">
               <CustomSelect
@@ -637,20 +638,20 @@ export function MasterPendingPanel({
       ) : (
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
-            <div className="relative lg:col-span-5">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder={
-                  activeTab === 'parties'
-                    ? 'Search party, owner, product, or order...'
-                    : 'Search product, company, or order...'
-                }
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-navy"
-              />
-            </div>
+            <SearchAutocomplete
+              value={search}
+              onChange={setSearch}
+              options={[
+                ...filterOptions.parties.map((p) => ({ value: p.firmName, label: p.firmName, sublabel: 'Party' })),
+                ...filterOptions.products.map((pr) => ({ value: pr.name, label: pr.name, sublabel: 'Product' })),
+              ].filter((item, idx, arr) => arr.findIndex((x) => x.value === item.value) === idx)}
+              placeholder={
+                activeTab === 'parties'
+                  ? 'Search party, owner, product, or order...'
+                  : 'Search product, company, or order...'
+              }
+              className="lg:col-span-5"
+            />
 
             <div className="lg:col-span-4">
               {activeTab === 'parties' ? (

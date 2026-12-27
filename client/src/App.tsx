@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from './lib/queryClient';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { RequireAuth, RequirePermission, RequireRole } from './components/RouteGuards';
 import { APP_FALLBACK_TITLE, APP_NAME } from './lib/brand';
@@ -37,16 +38,6 @@ import { useAuthStore } from './stores/authStore';
 const guard = (anyOf: Permission[], element: JSX.Element) => (
   <RequirePermission anyOf={anyOf}>{element}</RequirePermission>
 );
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 15_000,
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
 
 function AppRoutes() {
   const fetchMe = useAuthStore((s) => s.fetchMe);

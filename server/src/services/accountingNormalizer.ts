@@ -107,10 +107,15 @@ export function resolveAccountingPeriod(fromRaw?: string, toRaw?: string, now: D
     if (to.getTime() - from.getTime() > 366 * 4 * dayMs) {
       throw new HttpError(400, 'Date range cannot exceed 4 years');
     }
+  } else if (fromRaw && !toRaw) {
+    from = parseIstDateOnly(fromRaw, 'From date');
+    const todayStart = new Date(Date.UTC(ist.year, ist.month - 1, ist.day) - IST_OFFSET_MIN * 60_000);
+    to = new Date(Math.max(from.getTime() + dayMs, todayStart.getTime() + dayMs));
   } else {
-    from = new Date(Date.UTC(ist.year, ist.month - 1, 1) - IST_OFFSET_MIN * 60_000);
-    const nextMonthStart = new Date(Date.UTC(ist.year, ist.month, 1) - IST_OFFSET_MIN * 60_000);
-    to = nextMonthStart;
+    // Default period = Current Indian Financial Year (01-04-YYYY to 31-03-(YYYY+1))
+    const fyStartYear = ist.month >= 4 ? ist.year : ist.year - 1;
+    from = new Date(Date.UTC(fyStartYear, 3, 1) - IST_OFFSET_MIN * 60_000);
+    to = new Date(Date.UTC(fyStartYear + 1, 3, 1) - IST_OFFSET_MIN * 60_000);
   }
 
   const fromDate = istDateKey(from);

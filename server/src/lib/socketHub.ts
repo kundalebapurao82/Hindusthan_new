@@ -57,7 +57,8 @@ export function initSocketHub(io: SocketIOServer): void {
         !user ||
         !user.is_active ||
         !user.profile_completed ||
-        user.token_version !== payload.tv
+        user.token_version !== payload.tv ||
+        (payload.tid !== undefined && payload.tid !== user.tenant_id)
       ) {
         return next(new Error('Session invalid or profile incomplete'));
       }

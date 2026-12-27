@@ -2277,6 +2277,234 @@ async function resolveSheetsForReport(
   }
 }
 
+const NON_SUMMABLE_NUMERIC_KEYS = new Set([
+  'GST_Rate_Pct',
+  'CGST_Rate',
+  'SGST_Rate',
+  'IGST_Rate',
+  'MRP',
+  'Rate_Per_Pc',
+  'Wholesale_Rate',
+  'Due_Days',
+  'Days_Inactive',
+  'Gross_Margin_Pct',
+  'Margin_Pct',
+  'Pcs_Per_Pack',
+  'Running_Balance',
+]);
+
+const FILTERABLE_COLUMN_KEYS = new Set([
+  'Account_Name',
+  'Party_Name',
+  'Supplier_Name',
+  'Customer_Name',
+  'Vendor_Name',
+  'Group',
+  'Voucher_Type',
+  'Payment_Mode',
+  'Mode',
+  'Mode_Or_Tax',
+  'Bank_Account',
+  'Cash_Bank_Ledger',
+  'GST_Rate_Pct',
+  'Supply_Type',
+  'Customer_Type',
+  'City',
+  'State',
+  'Party_State',
+  'Supplier_State',
+  'Status',
+  'Category',
+  'Company',
+  'Brand',
+]);
+
+const SUGGESTION_KEYS: Array<{ key: string; sublabel: string }> = [
+  { key: 'Account_Name', sublabel: 'Account' },
+  { key: 'Party_Name', sublabel: 'Party' },
+  { key: 'Supplier_Name', sublabel: 'Supplier' },
+  { key: 'Vendor_Name', sublabel: 'Vendor' },
+  { key: 'Voucher_No', sublabel: 'Voucher' },
+  { key: 'Bill_No', sublabel: 'Invoice' },
+  { key: 'Invoice_No', sublabel: 'Invoice' },
+  { key: 'Receipt_No', sublabel: 'Receipt' },
+  { key: 'Credit_Note_No', sublabel: 'Credit Note' },
+  { key: 'Debit_Note_No', sublabel: 'Debit Note' },
+  { key: 'Product_Name', sublabel: 'Product' },
+  { key: 'HSN_Code', sublabel: 'HSN' },
+  { key: 'Bank_Account', sublabel: 'Bank' },
+];
+
+export interface SearchSuggestionItem {
+  value: string;
+  label: string;
+  sublabel?: string;
+}
+
+function isLedgerBalanceRow(row: Record<string, string | number>): boolean {
+  const vt = String(row.Voucher_Type ?? '').trim().toLowerCase();
+  return vt === 'opening balance' || vt === 'closing balance';
+}
+
+function recomputeTotalsRowForFiltered(
+  sheet: TableSheetSpec,
+  filteredRows: Array<Record<string, string | number>>
+): Record<string, string | number> | undefined {
+  if (!sheet.totalsRow && filteredRows.length === 0) return undefined;
+  if (!sheet.totalsRow) return undefined;
+
+  const hasBalanceMarkers = filteredRows.some(isLedgerBalanceRow);
+  const summableRows = hasBalanceMarkers
+    ? filteredRows.filter((r) => !isLedgerBalanceRow(r))
+    : filteredRows;
+
+  const next: Record<string, string | number> = {};
+  const firstTextKey = sheet.columns.find((c) => c.kind === 'text')?.key;
+
+  for (const col of sheet.columns) {
+    if (col.key === 'Running_Balance') {
+      const last = filteredRows[filteredRows.length - 1];
+      next[col.key] = last ? (last[col.key] ?? '') : '';
+      continue;
+    }
+
+    if (
+      (col.kind === 'currency' || col.kind === 'int') &&
+      !NON_SUMMABLE_NUMERIC_KEYS.has(col.key) &&
+      sheet.totalsRow[col.key] !== undefined
+    ) {
+      let sumP = 0;
+      for (const r of summableRows) {
+        const val = r[col.key];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          sumP += col.kind === 'currency' ? Math.round(val * 100) : Math.round(val);
+        } else if (typeof val === 'string' && val.trim() !== '') {
+          const parsed = Number(val.replace(/,/g, ''));
+          if (Number.isFinite(parsed)) {
+            sumP += col.kind === 'currency' ? Math.round(parsed * 100) : Math.round(parsed);
+          }
+        }
+      }
+      next[col.key] = col.kind === 'currency' ? r2(sumP / 100) : sumP;
+    } else if (col.key === firstTextKey) {
+      next[col.key] = sheet.totalsRow[col.key] ?? 'GRAND TOTAL';
+    } else if (typeof sheet.totalsRow[col.key] === 'string' && sheet.totalsRow[col.key] !== '') {
+      // Preserve explicit static label cells like "GRAND TOTAL" on Account_Name
+      const origLabel = String(sheet.totalsRow[col.key]);
+      if (origLabel.toUpperCase().includes('TOTAL') || origLabel.toUpperCase().includes('SUMMARY')) {
+        next[col.key] = origLabel;
+      } else {
+        next[col.key] = '';
+      }
+    }
+  }
+
+  return next;
+}
+
+function applySheetFiltersAndRecomputeTotals(
+  sheet: TableSheetSpec,
+  filters: AccountingFilterInput
+): {
+  sheet: TableSheetSpec;
+  filterOptions: Record<string, string[]>;
+  searchSuggestions: SearchSuggestionItem[];
+  wasFiltered: boolean;
+} {
+  // 1. Collect distinct filter options & autocomplete suggestions from UNFILTERED period rows
+  const filterOptions: Record<string, string[]> = {};
+  for (const col of sheet.columns) {
+    if (!FILTERABLE_COLUMN_KEYS.has(col.key)) continue;
+    const set = new Set<string>();
+    for (const r of sheet.rows) {
+      const raw = r[col.key];
+      if (raw === undefined || raw === null) continue;
+      const str = String(raw).trim();
+      if (!str || str === '-' || str === '—') continue;
+      // Skip Opening/Closing balance rows inside Voucher_Type dropdown only if user wants clean choices? Keep them available!
+      set.add(str);
+    }
+    if (set.size > 0 && set.size <= 300) {
+      filterOptions[col.key] = [...set].sort((a, b) => a.localeCompare(b));
+    }
+  }
+
+  const seenSugg = new Set<string>();
+  const searchSuggestions: SearchSuggestionItem[] = [];
+  for (const cfg of SUGGESTION_KEYS) {
+    if (!sheet.columns.some((c) => c.key === cfg.key)) continue;
+    for (const r of sheet.rows) {
+      const raw = r[cfg.key];
+      if (raw === undefined || raw === null) continue;
+      const str = String(raw).trim();
+      if (!str || str === '-' || str === '—') continue;
+      const k = str.toLowerCase();
+      if (seenSugg.has(k)) continue;
+      seenSugg.add(k);
+      const dynamicSub =
+        cfg.key === 'Account_Name' && r.Group
+          ? String(r.Group)
+          : cfg.sublabel;
+      searchSuggestions.push({ value: str, label: str, sublabel: dynamicSub });
+      if (searchSuggestions.length >= 250) break;
+    }
+    if (searchSuggestions.length >= 250) break;
+  }
+
+  // 2. Apply active filters
+  const rawQuery = (filters.q || filters.search || '').trim().toLowerCase();
+  const acctFilter = (filters.accountName || '').trim().toLowerCase();
+  const colFilters = filters.columnFilters ?? {};
+  const hasColFilters = Object.keys(colFilters).length > 0;
+  const wasFiltered = Boolean(rawQuery || acctFilter || hasColFilters);
+
+  if (!wasFiltered) {
+    return { sheet, filterOptions, searchSuggestions, wasFiltered: false };
+  }
+
+  const filteredRows = sheet.rows.filter((row) => {
+    if (acctFilter) {
+      const candidates = [
+        row.Account_Name,
+        row.Party_Name,
+        row.Supplier_Name,
+        row.Customer_Name,
+        row.Vendor_Name,
+      ]
+        .filter((v) => v !== undefined && v !== null)
+        .map((v) => String(v).trim().toLowerCase());
+      if (!candidates.some((c) => c === acctFilter)) return false;
+    }
+
+    for (const [colKey, wanted] of Object.entries(colFilters)) {
+      const w = wanted.trim().toLowerCase();
+      if (!w) continue;
+      const val = String(row[colKey] ?? '').trim().toLowerCase();
+      if (val !== w) return false;
+    }
+
+    if (rawQuery) {
+      const matched = Object.values(row).some((val) =>
+        String(val ?? '').toLowerCase().includes(rawQuery)
+      );
+      if (!matched) return false;
+    }
+
+    return true;
+  });
+
+  return {
+    sheet: {
+      ...sheet,
+      rows: filteredRows,
+      totalsRow: recomputeTotalsRowForFiltered(sheet, filteredRows),
+    },
+    filterOptions,
+    searchSuggestions,
+    wasFiltered: true,
+  };
+}
+
 export async function previewAccountingReport(
   tenantId: string,
   reportKey: AccountingReportKey,
@@ -2284,7 +2512,16 @@ export async function previewAccountingReport(
 ) {
   const ds = await loadAccountingDataset(tenantId, filters);
   const { sheets, title, tallyStatement } = await resolveSheetsForReport(reportKey, ds, filters);
-  const sheet = sheets[0];
+  const rawSheet = sheets[0];
+  const {
+    sheet,
+    filterOptions,
+    searchSuggestions,
+    wasFiltered,
+  } = tallyStatement
+    ? { sheet: rawSheet, filterOptions: {}, searchSuggestions: [], wasFiltered: false }
+    : applySheetFiltersAndRecomputeTotals(rawSheet, filters);
+
   const totalRows = sheet.rows.length;
   const start = (filters.page - 1) * filters.pageSize;
   const pagedRows = sheet.rows.slice(start, start + filters.pageSize);
@@ -2292,11 +2529,15 @@ export async function previewAccountingReport(
   return {
     reportKey,
     title,
+    period: { fromDate: ds.period.fromDate, toDate: ds.period.toDate, label: ds.period.label },
     sheetName: sheet.sheetName,
     allSheets: sheets.map((s) => ({ sheetName: s.sheetName, rowCount: s.rows.length })),
     columns: sheet.columns,
     rows: pagedRows,
     totalsRow: sheet.totalsRow ?? null,
+    filterOptions,
+    searchSuggestions,
+    wasFiltered,
     tallyStatement: tallyStatement ?? null,
     pagination: {
       page: filters.page,
@@ -2315,6 +2556,10 @@ export async function exportAccountingReportBuffer(
   const ds = await loadAccountingDataset(tenantId, filters);
   const { sheets, fileBase, title, tallyStatement } = await resolveSheetsForReport(reportKey, ds, filters);
 
+  const processedSheets = tallyStatement
+    ? sheets
+    : sheets.map((s, idx) => (idx === 0 ? applySheetFiltersAndRecomputeTotals(s, filters).sheet : s));
+
   if (filters.format === 'pdf') {
     if (tallyStatement) {
       const buffer = await renderTallyStatementPdf(tallyStatement);
@@ -2324,7 +2569,10 @@ export async function exportAccountingReportBuffer(
         contentType: 'application/pdf',
       };
     }
-    const pdfTarget = reportKey === 'gstr1-summary' ? sheets[sheets.length - 1] : sheets[0];
+    const pdfTarget =
+      reportKey === 'gstr1-summary'
+        ? processedSheets[processedSheets.length - 1]
+        : processedSheets[0];
     const buffer = await renderPdfFromSheet(
       ds.seller.firmName,
       title,
@@ -2347,7 +2595,7 @@ export async function exportAccountingReportBuffer(
     };
   }
 
-  const buffer = await workbookBuffer(sheets, ds.seller.firmName);
+  const buffer = await workbookBuffer(processedSheets, ds.seller.firmName);
   return {
     buffer,
     filename: `${fileBase}.xlsx`,

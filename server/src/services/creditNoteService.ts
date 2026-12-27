@@ -41,13 +41,15 @@ interface CreditedSoFar {
 
 async function creditedByInvoiceItem(
   tx: Prisma.TransactionClient,
+  tenantId: string,
   invoiceItemIds: string[]
 ): Promise<Map<string, CreditedSoFar>> {
   const rows = await tx.creditNoteItem.groupBy({
     by: ['invoice_item_id'],
     where: {
+      tenant_id: tenantId,
       invoice_item_id: { in: invoiceItemIds },
-      credit_note: { status: CreditNoteStatus.ACTIVE },
+      credit_note: { status: CreditNoteStatus.ACTIVE, tenant_id: tenantId },
     },
     _sum: { qty_pcs: true, taxable_amount: true },
   });
@@ -78,6 +80,7 @@ export async function getCreditableInvoice(tenantId: string, invoiceId: string) 
   const [credited, creditedTotals] = await Promise.all([
     creditedByInvoiceItem(
       prisma as unknown as Prisma.TransactionClient,
+      tenantId,
       invoice.items.map((i) => i.id)
     ),
     prisma.creditNote.aggregate({

@@ -7,7 +7,6 @@ import {
   Package,
   Plus,
   RotateCcw,
-  Search,
   ShoppingBag,
   Trash2,
   X,
@@ -18,6 +17,7 @@ import { isAdminLike } from '../../lib/constants';
 import { useAuthStore } from '../../stores/authStore';
 import { useBackClose } from '../../hooks/useBackClose';
 import { CustomSelect } from '../../components/ui/CustomSelect';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { CardGridSkeleton } from '../../components/ui/Skeleton';
 import { ImageGalleryModal } from '../../components/ImageGalleryModal';
@@ -336,16 +336,17 @@ export function CreateOrderPage() {
         {/* Left: Product Search & Cards */}
         <div className="lg:col-span-8 space-y-3">
           <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-xs space-y-2.5">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search company, product, category, or color..."
-                className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-navy"
-              />
-            </div>
+            <SearchAutocomplete
+              value={search}
+              onChange={setSearch}
+              options={products
+                .flatMap((p) => [
+                  { value: p.name, label: p.name, sublabel: p.company_name || p.category_name },
+                  ...(p.company_name ? [{ value: p.company_name, label: p.company_name, sublabel: 'Brand' }] : []),
+                ])
+                .filter((item, idx, arr) => arr.findIndex((x) => x.value === item.value) === idx)}
+              placeholder="Search company, product, category, or color..."
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <CustomSelect

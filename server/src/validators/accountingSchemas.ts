@@ -114,6 +114,25 @@ export const accountingFiltersSchema = z.object({
     .optional(),
   slowDays: z.coerce.number().int().min(1).max(365).default(30),
   search: z.string().trim().optional(),
+  q: z.string().trim().optional(),
+  accountName: z.string().trim().optional(),
+  columnFilters: z
+    .string()
+    .optional()
+    .transform((raw): Record<string, string> | undefined => {
+      if (!raw || !raw.trim()) return undefined;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+      } catch {
+        return undefined;
+      }
+    }),
   partyScope: z.enum(['active_in_period', 'all_active']).default('active_in_period'),
   format: z.enum(['xlsx', 'pdf']).default('xlsx'),
   page: z.coerce.number().int().min(1).default(1),

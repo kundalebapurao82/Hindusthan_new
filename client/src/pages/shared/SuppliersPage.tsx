@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, Edit2, IndianRupee, Plus, Search, Trash2, X } from 'lucide-react';
+import { Building2, Edit2, IndianRupee, Plus, Trash2, X } from 'lucide-react';
 import { CustomSelect } from '../../components/ui/CustomSelect';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { TableRowsSkeleton } from '../../components/ui/Skeleton';
 import { useBackClose } from '../../hooks/useBackClose';
@@ -233,16 +234,17 @@ export function SuppliersPage() {
       {/* Search + Payable KPI */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
         <div className="lg:col-span-3 bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs flex items-center gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search factory / mill name, GSTIN, city, mobile..."
-              className="w-full h-10 pl-9 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]"
-            />
-          </div>
+          <SearchAutocomplete
+            value={search}
+            onChange={setSearch}
+            options={suppliers.map((s) => ({
+              value: s.firm_name,
+              label: s.firm_name,
+              sublabel: [s.city || s.state, s.gstin, s.mobile].filter(Boolean).join(' • ') || undefined,
+            }))}
+            placeholder="Search factory / mill name, GSTIN, city, mobile..."
+            className="flex-1"
+          />
         </div>
         <div className="bg-amber-50/70 border border-amber-200 border-l-4 border-l-amber-600 rounded-2xl p-4 shadow-xs">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-800">

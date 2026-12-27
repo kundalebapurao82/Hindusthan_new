@@ -11,13 +11,13 @@ import {
   IndianRupee,
   PackagePlus,
   Plus,
-  Search,
   Trash2,
   Upload,
   X,
   XCircle,
 } from 'lucide-react';
 import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { CustomSelect } from '../../components/ui/CustomSelect';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { TableRowsSkeleton } from '../../components/ui/Skeleton';
@@ -997,15 +997,16 @@ export function PurchasesPage() {
       {/* Search & Filter + Purchase Register List */}
       <section className="bg-white border border-slate-200/80 rounded-2xl shadow-xs p-4 space-y-4">
         <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Search bill no, supplier name, GSTIN..."
-              className="w-full h-10 pl-9 pr-3 text-sm border border-slate-300 rounded-xl"
-            />
-          </div>
+          <SearchAutocomplete
+            value={q}
+            onChange={setQ}
+            options={purchases.flatMap((p) => [
+              { value: p.invoice_no, label: p.invoice_no, sublabel: p.supplier_name, badge: 'Bill' },
+              { value: p.supplier_name, label: p.supplier_name, sublabel: p.supplier_gstin || 'Supplier' },
+            ]).filter((item, idx, arr) => arr.findIndex((x) => x.value === item.value) === idx)}
+            placeholder="Search bill no, supplier name, GSTIN..."
+            className="flex-1"
+          />
           <div className="w-full sm:w-44">
             <CustomSelect
               label="Status"

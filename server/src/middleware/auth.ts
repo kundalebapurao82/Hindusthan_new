@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { Role, TenantStatus } from '@prisma/client';
 import { prisma } from '../lib/prisma';
+import { runAsSystem, runWithTenant } from '../lib/tenantContext';
 import { AUTH_COOKIE_NAME, verifyAuthToken } from '../utils/jwt';
 import { roleHasPermission, type Permission } from '../services/permissions';
 
@@ -65,20 +66,23 @@ export async function getAuthUserById(userId: string): Promise<AuthenticatedUser
 
   const lookupPromise = (async () => {
     try {
-      const user = await prisma.user.findUnique({
-        where: { id: userId },
-        select: {
-          id: true,
-          tenant_id: true,
-          username: true,
-          role: true,
-          mobile: true,
-          profile_completed: true,
-          is_active: true,
-          token_version: true,
-          tenant: { select: { status: true } },
-        },
-      });
+      const user = await runAsSystem(
+        async () =>
+          await prisma.user.findUnique({
+            where: { id: userId },
+            select: {
+              id: true,
+              tenant_id: true,
+              username: true,
+              role: true,
+              mobile: true,
+              profile_completed: true,
+              is_active: true,
+              token_version: true,
+              tenant: { select: { status: true } },
+            },
+          })
+      );
       if (user) {
         const normalized: AuthenticatedUser = {
           id: user.id,
@@ -155,7 +159,7 @@ export function requireTenant(req: Request, res: Response, next: NextFunction): 
     });
     return;
   }
-  next();
+  runWithTenant(req.tenantId, () => next());
 }
 
 export function requirePlatformSuperAdmin(req: Request, res: Response, next: NextFunction): void {
@@ -167,7 +171,7 @@ export function requirePlatformSuperAdmin(req: Request, res: Response, next: Nex
     res.status(403).json({ error: 'Forbidden: platform administrator access required' });
     return;
   }
-  next();
+  runAsSystem(() => next());
 }
 
 export function requireRole(...allowedRoles: Role[]) {

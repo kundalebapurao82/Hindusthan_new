@@ -6,6 +6,7 @@ import { OrderDetailModal } from '../../components/OrderDetailModal';
 import { InvoicePreviewModal } from '../../components/InvoicePreviewModal';
 import { downloadInvoicePdf } from '../../lib/pdfDownload';
 import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { TableRowsSkeleton } from '../../components/ui/Skeleton';
 import { BalanceBadge, RecordPaymentModal, type InvoiceBalance } from '../../components/RecordPaymentModal';
@@ -119,12 +120,15 @@ export function SalesTransactionsPage() {
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Invoice No.
               </label>
-              <input
-                type="text"
-                placeholder="e.g. 401/26-27"
+              <SearchAutocomplete
                 value={invoiceNo}
-                onChange={(e) => setInvoiceNo(e.target.value)}
-                className="w-full h-[38px] px-3 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                onChange={setInvoiceNo}
+                options={(data?.invoices ?? []).map((inv) => ({
+                  value: inv.invoice_no,
+                  label: inv.invoice_no,
+                  sublabel: inv.party_firm_name,
+                }))}
+                placeholder="e.g. 401/26-27"
               />
             </div>
 
@@ -132,12 +136,13 @@ export function SalesTransactionsPage() {
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Party (Retailer)
               </label>
-              <input
-                type="text"
-                placeholder="Firm name..."
+              <SearchAutocomplete
                 value={party}
-                onChange={(e) => setParty(e.target.value)}
-                className="w-full h-[38px] px-3 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
+                onChange={setParty}
+                options={[...new Set((data?.invoices ?? []).map((i) => i.party_firm_name))].map(
+                  (name) => ({ value: name, label: name, sublabel: 'Retailer' })
+                )}
+                placeholder="Firm name..."
               />
             </div>
 

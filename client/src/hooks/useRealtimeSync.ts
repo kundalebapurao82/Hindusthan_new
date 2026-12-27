@@ -6,22 +6,36 @@ import { useAuthStore } from '../stores/authStore';
 
 const SOCKET_URL = API_BASE || undefined;
 
+let activeSocket: Socket | null = null;
+
+export function disconnectActiveSocket(): void {
+  if (activeSocket) {
+    activeSocket.removeAllListeners();
+    activeSocket.disconnect();
+    activeSocket = null;
+  }
+}
+
 export function useRealtimeSync() {
   const userId = useAuthStore((s) => s.user?.id);
+  const tenantId = useAuthStore((s) => s.user?.tenant_id);
   const profileCompleted = useAuthStore((s) => s.user?.profile_completed);
   const queryClient = useQueryClient();
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
     if (!userId || !profileCompleted) {
+      disconnectActiveSocket();
       setConnected(false);
       return;
     }
 
+    disconnectActiveSocket();
     const socket: Socket = io(SOCKET_URL, {
       withCredentials: true,
       transports: ['polling', 'websocket'],
     });
+    activeSocket = socket;
 
     socket.on('connect', () => {
       setConnected(true);
@@ -78,10 +92,14 @@ export function useRealtimeSync() {
     });
 
     return () => {
+      if (activeSocket === socket) {
+        activeSocket = null;
+      }
+      socket.removeAllListeners();
       socket.disconnect();
       setConnected(false);
     };
-  }, [userId, profileCompleted, queryClient]);
+  }, [userId, tenantId, profileCompleted, queryClient]);
 
   return { connected };
 }

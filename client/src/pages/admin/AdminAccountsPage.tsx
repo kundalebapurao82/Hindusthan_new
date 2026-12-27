@@ -5,7 +5,6 @@ import {
   Edit2,
   KeyRound,
   Plus,
-  Search,
   Trash2,
   UserPlus,
   Users,
@@ -15,6 +14,7 @@ import { ApiError, apiFetch } from '../../lib/api';
 import { INDIAN_STATES } from '../../lib/indianStates';
 import { useBackClose } from '../../hooks/useBackClose';
 import { CustomSelect } from '../../components/ui/CustomSelect';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { TableRowsSkeleton } from '../../components/ui/Skeleton';
 import type { PartyDto } from '../../types/auth';
@@ -485,16 +485,17 @@ export function AdminAccountsPage() {
             </div>
           )}
 
-          <div className="relative w-full">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={partySearch}
-              onChange={(e) => setPartySearch(e.target.value)}
-              placeholder="Search party name, owner, mobile, GSTIN, state..."
-              className="w-full h-10 pl-10 pr-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
-            />
-          </div>
+          <SearchAutocomplete
+            value={partySearch}
+            onChange={setPartySearch}
+            options={parties.map((p) => ({
+              value: p.firm_name,
+              label: p.firm_name,
+              sublabel: [p.owner_name, p.mobile, p.gstin || p.state].filter(Boolean).join(' • ') || undefined,
+            }))}
+            placeholder="Search party name, owner, mobile, GSTIN, state..."
+            className="w-full"
+          />
 
           {partiesQuery.isLoading ? (
             <TableRowsSkeleton rows={6} cols={6} />

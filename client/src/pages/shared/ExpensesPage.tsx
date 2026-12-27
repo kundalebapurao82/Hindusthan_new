@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Receipt, Search, Trash2, X } from 'lucide-react';
+import { Plus, Receipt, Trash2, X } from 'lucide-react';
 import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { CustomSelect } from '../../components/ui/CustomSelect';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { TableRowsSkeleton } from '../../components/ui/Skeleton';
@@ -202,15 +203,19 @@ export function ExpensesPage() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="lg:col-span-2 bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Search voucher no, vendor, notes..."
-              className="w-full h-10 pl-9 pr-3 text-sm border border-slate-300 rounded-xl"
-            />
-          </div>
+          <SearchAutocomplete
+            value={q}
+            onChange={setQ}
+            options={expenses
+              .flatMap((e) => [
+                { value: e.voucher_no, label: e.voucher_no, sublabel: e.vendor_name || categoryLabel(e.category), badge: 'Voucher' },
+                ...(e.vendor_name ? [{ value: e.vendor_name, label: e.vendor_name, sublabel: categoryLabel(e.category) }] : []),
+                { value: e.category, label: categoryLabel(e.category), sublabel: 'Category' },
+              ])
+              .filter((item, idx, arr) => arr.findIndex((x) => x.value === item.value) === idx)}
+            placeholder="Search voucher no, vendor, notes..."
+            className="flex-1"
+          />
           <div className="w-full sm:w-44">
             <CustomSelect
               label="Category"

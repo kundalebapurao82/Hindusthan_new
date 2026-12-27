@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -10,7 +10,6 @@ import {
   MessageCircle,
   Plus,
   RotateCcw,
-  Search,
   Trash2,
   TrendingUp,
   Users,
@@ -23,6 +22,7 @@ import { fmtInr } from '../../lib/invoiceSummary';
 import { usePermission } from '../../lib/permissions';
 import { useAuthStore } from '../../stores/authStore';
 import { PageHeader } from '../../components/ui/PageHeader';
+import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { CustomSelect } from '../../components/ui/CustomSelect';
 import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
 import { TableRowsSkeleton } from '../../components/ui/Skeleton';
@@ -208,6 +208,7 @@ export function PartyPaymentsPage() {
   const user = useAuthStore((s) => s.user);
   const canRecord = usePermission('payments.record');
   const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [activeTab, setActiveTab] = useState<'balances' | 'history'>('balances');
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -267,6 +268,15 @@ export function PartyPaymentsPage() {
       setBankAccountId(defaultBankId);
     }
   }, [receiveOpen, payMode, bankAccountId, defaultBankId]);
+
+  useEffect(() => {
+    if (searchParams.get('action') === 'receive' && canRecord) {
+      openReceiveForParty('');
+      const next = new URLSearchParams(searchParams);
+      next.delete('action');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, canRecord]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Filtered list for Tab 1
   const summaryQs = useMemo(() => {
@@ -660,16 +670,17 @@ export function PartyPaymentsPage() {
           <div className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
-                <div className="relative flex-1 max-w-sm">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={summaryQuery}
-                    onChange={(e) => setSummaryQuery(e.target.value)}
-                    placeholder="Search party, city, mobile..."
-                    className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]"
-                  />
-                </div>
+                <SearchAutocomplete
+                  value={summaryQuery}
+                  onChange={setSummaryQuery}
+                  options={allParties.map((p) => ({
+                    value: p.party_name,
+                    label: p.party_name,
+                    sublabel: [p.city || p.state, p.mobile].filter(Boolean).join(' • ') || undefined,
+                  }))}
+                  placeholder="Search party, city, mobile..."
+                  className="flex-1 max-w-sm"
+                />
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(
