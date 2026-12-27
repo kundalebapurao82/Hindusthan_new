@@ -36,6 +36,11 @@ import {
   collectExtendedGstWarnings,
   loadExtendedAccountingData,
 } from './miracleReportsService';
+import {
+  buildTallyWorkbookBuffer,
+  renderTallyStatementPdf,
+  type TallyStatement,
+} from './tallyFinalAccountsRenderer';
 
 export interface ColumnMeta {
   key: string;
@@ -2065,7 +2070,7 @@ async function resolveSheetsForReport(
   reportKey: AccountingReportKey,
   ds: LoadedAccountingDataset,
   filters: AccountingFilterInput
-): Promise<{ sheets: TableSheetSpec[]; fileBase: string; title: string }> {
+): Promise<{ sheets: TableSheetSpec[]; fileBase: string; title: string; tallyStatement?: TallyStatement }> {
   const periodSlug = `${ds.period.fromDate}_to_${ds.period.toDate}`;
   const effectiveView = filters.viewMode ?? filters.mode;
 
@@ -2241,29 +2246,32 @@ async function resolveSheetsForReport(
     }
     case 'trial-balance': {
       const ext = await loadExtendedAccountingData(ds, filters);
-      const { trialBalance } = await buildFinalAccountsSheets(ds, ext);
+      const { trialBalance, tally } = await buildFinalAccountsSheets(ds, ext);
       return {
         sheets: [trialBalance],
         fileBase: `Trial_Balance_${ds.period.toDate}`,
         title: 'Trial Balance',
+        tallyStatement: tally.trialBalance,
       };
     }
     case 'trading-pl': {
       const ext = await loadExtendedAccountingData(ds, filters);
-      const { tradingPl } = await buildFinalAccountsSheets(ds, ext);
+      const { tradingPl, tally } = await buildFinalAccountsSheets(ds, ext);
       return {
         sheets: [tradingPl],
         fileBase: `Trading_And_PL_${periodSlug}`,
         title: 'Trading & Profit & Loss Account',
+        tallyStatement: tally.tradingPl,
       };
     }
     case 'balance-sheet': {
       const ext = await loadExtendedAccountingData(ds, filters);
-      const { balanceSheet } = await buildFinalAccountsSheets(ds, ext);
+      const { balanceSheet, tally } = await buildFinalAccountsSheets(ds, ext);
       return {
         sheets: [balanceSheet],
         fileBase: `Balance_Sheet_${ds.period.toDate}`,
         title: `Balance Sheet as on ${ds.period.toDate}`,
+        tallyStatement: tally.balanceSheet,
       };
     }
   }
@@ -2275,7 +2283,7 @@ export async function previewAccountingReport(
   filters: AccountingFilterInput
 ) {
   const ds = await loadAccountingDataset(tenantId, filters);
-  const { sheets, title } = await resolveSheetsForReport(reportKey, ds, filters);
+  const { sheets, title, tallyStatement } = await resolveSheetsForReport(reportKey, ds, filters);
   const sheet = sheets[0];
   const totalRows = sheet.rows.length;
   const start = (filters.page - 1) * filters.pageSize;
@@ -2289,6 +2297,7 @@ export async function previewAccountingReport(
     columns: sheet.columns,
     rows: pagedRows,
     totalsRow: sheet.totalsRow ?? null,
+    tallyStatement: tallyStatement ?? null,
     pagination: {
       page: filters.page,
       pageSize: filters.pageSize,
@@ -2304,9 +2313,17 @@ export async function exportAccountingReportBuffer(
   filters: AccountingFilterInput
 ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
   const ds = await loadAccountingDataset(tenantId, filters);
-  const { sheets, fileBase, title } = await resolveSheetsForReport(reportKey, ds, filters);
+  const { sheets, fileBase, title, tallyStatement } = await resolveSheetsForReport(reportKey, ds, filters);
 
   if (filters.format === 'pdf') {
+    if (tallyStatement) {
+      const buffer = await renderTallyStatementPdf(tallyStatement);
+      return {
+        buffer,
+        filename: `${fileBase}.pdf`,
+        contentType: 'application/pdf',
+      };
+    }
     const pdfTarget = reportKey === 'gstr1-summary' ? sheets[sheets.length - 1] : sheets[0];
     const buffer = await renderPdfFromSheet(
       ds.seller.firmName,
@@ -2318,6 +2335,15 @@ export async function exportAccountingReportBuffer(
       buffer,
       filename: `${fileBase}.pdf`,
       contentType: 'application/pdf',
+    };
+  }
+
+  if (tallyStatement) {
+    const buffer = await buildTallyWorkbookBuffer([tallyStatement], ds.seller.firmName);
+    return {
+      buffer,
+      filename: `${fileBase}.xlsx`,
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     };
   }
 
@@ -2403,7 +2429,21 @@ export async function exportCompleteAccountingZip(
     { name: `Final_Accounts_${periodSlug}.xlsx`, sheets: [finalAccounts.trialBalance, finalAccounts.tradingPl, finalAccounts.balanceSheet] },
   ];
 
-  const buffers = await Promise.all(files.map((f) => workbookBuffer(f.sheets, ds.seller.firmName)));
+  const finalAccountsFileName = `Final_Accounts_${periodSlug}.xlsx`;
+  const buffers = await Promise.all(
+    files.map((f) =>
+      f.name === finalAccountsFileName
+        ? buildTallyWorkbookBuffer(
+            [
+              finalAccounts.tally.trialBalance,
+              finalAccounts.tally.tradingPl,
+              finalAccounts.tally.balanceSheet,
+            ],
+            ds.seller.firmName
+          )
+        : workbookBuffer(f.sheets, ds.seller.firmName)
+    )
+  );
   const readmeText = buildAccountingGuideText(ds, ds.preset);
 
   const zipBuffer = await new Promise<Buffer>((resolve, reject) => {

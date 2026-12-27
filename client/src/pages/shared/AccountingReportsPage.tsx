@@ -33,6 +33,7 @@ import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
 import { CustomSelect } from '../../components/ui/CustomSelect';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { CardGridSkeleton, TableRowsSkeleton } from '../../components/ui/Skeleton';
+import { TallyStatementView, type TallyStatement } from '../../components/TallyStatementView';
 import { useBackClose } from '../../hooks/useBackClose';
 import { ApiError, apiFetch } from '../../lib/api';
 import { isAdminLike } from '../../lib/constants';
@@ -139,6 +140,7 @@ interface PreviewResponse {
   columns: ColumnMeta[];
   rows: Array<Record<string, string | number>>;
   totalsRow: Record<string, string | number> | null;
+  tallyStatement?: TallyStatement | null;
   pagination: {
     page: number;
     pageSize: number;
@@ -1382,7 +1384,7 @@ export function AccountingReportsPage() {
           <ReportCard
             icon={Calculator}
             title="Trial Balance"
-            description="Group-wise & Ledger-wise closing Debit & Credit balances with reconciliation check."
+            description="Tally Standard Format — Opening, Transactions & Closing Dr/Cr by primary groups."
             count={countOf('trial-balance')}
             onPreview={() => openPreview('trial-balance')}
             onExcel={() => handleExportReport('trial-balance', 'xlsx')}
@@ -1391,7 +1393,7 @@ export function AccountingReportsPage() {
           <ReportCard
             icon={TrendingUp}
             title="Trading & Profit & Loss Account"
-            description="Opening/Closing Stock, Purchases, Direct Freight, Net Sales, Indirect Expenses & Net Profit."
+            description="Tally Standard Format — Horizontal T-Account with Gross Profit c/o, b/f & Nett Profit."
             count={countOf('trading-pl')}
             onPreview={() => openPreview('trading-pl')}
             onExcel={() => handleExportReport('trading-pl', 'xlsx')}
@@ -1399,8 +1401,8 @@ export function AccountingReportsPage() {
           />
           <ReportCard
             icon={Landmark}
-            title="Balance Sheet (Summary)"
-            description="Year-end Liabilities (Capital, Creditors, Tax) vs Assets (Stock, Debtors, Cash, Bank, ITC)."
+            title="Balance Sheet"
+            description="Tally Standard Format — Liabilities vs Assets T-Format with individual Bank Accounts."
             count={countOf('balance-sheet')}
             onPreview={() => openPreview('balance-sheet')}
             onExcel={() => handleExportReport('balance-sheet', 'xlsx')}
@@ -1425,17 +1427,21 @@ export function AccountingReportsPage() {
                   {previewQuery.data?.title ?? 'Loading preview...'}
                 </h3>
                 <p className="text-[11px] text-slate-200">
-                  {previewQuery.data?.pagination.totalRows ?? 0} total rows • {fromDate} to {toDate}
+                  {previewQuery.data?.tallyStatement
+                    ? `TallyPrime Standard Format • ${previewQuery.data.tallyStatement.header.periodLabel}`
+                    : `${previewQuery.data?.pagination.totalRows ?? 0} total rows • ${fromDate} to ${toDate}`}
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={previewSearch}
-                  onChange={(e) => setPreviewSearch(e.target.value)}
-                  placeholder="Search inside preview..."
-                  className="px-2.5 py-1.5 rounded-lg bg-white/15 text-white placeholder:text-slate-300 text-xs focus:outline-none"
-                />
+                {!previewQuery.data?.tallyStatement && (
+                  <input
+                    type="text"
+                    value={previewSearch}
+                    onChange={(e) => setPreviewSearch(e.target.value)}
+                    placeholder="Search inside preview..."
+                    className="px-2.5 py-1.5 rounded-lg bg-white/15 text-white placeholder:text-slate-300 text-xs focus:outline-none"
+                  />
+                )}
                 <button
                   type="button"
                   onClick={() => handleExportReport(previewReport, 'xlsx', previewOverrideView)}
@@ -1469,6 +1475,8 @@ export function AccountingReportsPage() {
                 <div className="py-10 text-center text-sm text-red-600">
                   {previewQuery.error instanceof Error ? previewQuery.error.message : 'Unable to load preview'}
                 </div>
+              ) : previewQuery.data?.tallyStatement ? (
+                <TallyStatementView statement={previewQuery.data.tallyStatement} />
               ) : filteredPreviewRows.length === 0 ? (
                 <div className="py-12 text-center text-sm text-slate-500">
                   No records match your current period and filters.
@@ -1525,7 +1533,9 @@ export function AccountingReportsPage() {
               )}
             </div>
 
-            {previewQuery.data && previewQuery.data.pagination.totalPages > 1 && (
+            {!previewQuery.data?.tallyStatement &&
+              previewQuery.data &&
+              previewQuery.data.pagination.totalPages > 1 && (
               <div className="px-5 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
                 <span>
                   Page {previewQuery.data.pagination.page} of {previewQuery.data.pagination.totalPages}

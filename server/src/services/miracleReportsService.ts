@@ -16,6 +16,15 @@ import {
   type LoadedAccountingDataset,
 } from './accountingNormalizer';
 import type { ColumnMeta, TableSheetSpec } from './accountingExportService';
+import {
+  formatTallyDate,
+  type TallyBalanceSheetStatement,
+  type TallyHeaderMeta,
+  type TallyTLine,
+  type TallyTradingPlStatement,
+  type TallyTrialBalanceLine,
+  type TallyTrialBalanceStatement,
+} from './tallyFinalAccountsRenderer';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
@@ -2549,6 +2558,11 @@ export async function buildFinalAccountsSheets(
   trialBalance: TableSheetSpec;
   tradingPl: TableSheetSpec;
   balanceSheet: TableSheetSpec;
+  tally: {
+    trialBalance: TallyTrialBalanceStatement;
+    tradingPl: TallyTradingPlStatement;
+    balanceSheet: TallyBalanceSheetStatement;
+  };
 }> {
   const [stockStats, cashBook, bankBook, gstr3b] = await Promise.all([
     buildStockLedgerSheet(ds, ext),
@@ -2559,62 +2573,110 @@ export async function buildFinalAccountsSheets(
 
   const closingCashP = toPaise(cashBook.totalsRow?.Running_Balance ?? 0);
   const closingBankP = toPaise(bankBook.totalsRow?.Running_Balance ?? 0);
+  const openingCashP = toPaise(cashBook.rows[0]?.Running_Balance ?? 0);
+  const cashTxDrP = toPaise(cashBook.totalsRow?.Receipt_Dr ?? 0);
+  const cashTxCrP = toPaise(cashBook.totalsRow?.Payment_Cr ?? 0);
+  const openingBankTotalP = toPaise(bankBook.rows[0]?.Running_Balance ?? 0);
+  const bankTxDrTotalP = toPaise(bankBook.totalsRow?.Receipt_Dr ?? 0);
+  const bankTxCrTotalP = toPaise(bankBook.totalsRow?.Payment_Cr ?? 0);
 
-  // Compute exact closing Debtors & Creditors balances as of period.to
+  // Compute exact closing Debtors & Creditors balances as of period.to (and split opening/tx/advances for Tally view)
   let debtorsCloseDrP = 0;
+  let debtorsOpenNetP = 0;
+  let debtorsTxDrP = 0;
+  let debtorsTxCrP = 0;
+  let sundryDebtorsGrossDrP = 0;
+  let customerAdvancesCrP = 0;
+
   for (const p of ext.parties) {
-    let balP = toPaise(p.opening_balance) * (p.opening_balance_type === 'CR' ? -1 : 1);
-    for (const s of ext.salesBeforePeriod) if (s.order.party_id === p.id) balP += toPaise(s.grand_total);
-    for (const c of ext.creditNotesBeforePeriod) if (c.party_id === p.id) balP -= toPaise(c.total_amount);
-    for (const pay of ext.paymentsBeforePeriod) if (pay.party_id === p.id) balP -= toPaise(pay.amount);
-    for (const s of ds.invoices) if (s.partyId === p.id) balP += s.grandTotalP;
-    for (const c of ds.activeCreditNotes) if (c.partyId === p.id) balP -= c.totalAmountP;
-    for (const pay of ds.payments) if (pay.partyId === p.id) balP -= pay.amountP;
+    let openP = toPaise(p.opening_balance) * (p.opening_balance_type === 'CR' ? -1 : 1);
+    for (const s of ext.salesBeforePeriod) if (s.order.party_id === p.id) openP += toPaise(s.grand_total);
+    for (const c of ext.creditNotesBeforePeriod) if (c.party_id === p.id) openP -= toPaise(c.total_amount);
+    for (const pay of ext.paymentsBeforePeriod) if (pay.party_id === p.id) openP -= toPaise(pay.amount);
+
+    let pTxDrP = 0;
+    let pTxCrP = 0;
+    for (const s of ds.invoices) if (s.partyId === p.id) pTxDrP += s.grandTotalP;
+    for (const c of ds.activeCreditNotes) if (c.partyId === p.id) pTxCrP += c.totalAmountP;
+    for (const pay of ds.payments) if (pay.partyId === p.id) pTxCrP += pay.amountP;
+
+    const balP = openP + pTxDrP - pTxCrP;
+    debtorsOpenNetP += openP;
+    debtorsTxDrP += pTxDrP;
+    debtorsTxCrP += pTxCrP;
     debtorsCloseDrP += balP;
+    if (balP >= 0) sundryDebtorsGrossDrP += balP;
+    else customerAdvancesCrP += Math.abs(balP);
   }
 
   let creditorsCloseCrP = 0;
+  let creditorsOpenNetCrP = 0;
+  let creditorsTxDrP = 0;
+  let creditorsTxCrP = 0;
+  let sundryCreditorsGrossCrP = 0;
+  let supplierAdvancesDrP = 0;
+
   for (const sup of ext.suppliers) {
-    let balCrP = toPaise(sup.opening_balance) * (sup.opening_balance_type === 'DR' ? -1 : 1);
-    for (const pur of ext.purchasesBeforePeriod) if (pur.supplier_id === sup.id) balCrP += toPaise(pur.grand_total);
-    for (const dn of ext.debitNotesBeforePeriod) if (dn.supplier_id === sup.id) balCrP -= toPaise(dn.total_amount);
-    for (const sp of ext.supplierPaymentsBeforePeriod) if (sp.supplier_id === sup.id) balCrP -= toPaise(sp.amount);
-    for (const pur of ext.purchasesInPeriod) if (pur.supplier_id === sup.id) balCrP += toPaise(pur.grand_total);
-    for (const dn of ext.debitNotesInPeriod) if (dn.supplier_id === sup.id) balCrP -= toPaise(dn.total_amount);
-    for (const sp of ext.supplierPaymentsInPeriod) if (sp.supplier_id === sup.id) balCrP -= toPaise(sp.amount);
+    let openCrP = toPaise(sup.opening_balance) * (sup.opening_balance_type === 'DR' ? -1 : 1);
+    for (const pur of ext.purchasesBeforePeriod) if (pur.supplier_id === sup.id) openCrP += toPaise(pur.grand_total);
+    for (const dn of ext.debitNotesBeforePeriod) if (dn.supplier_id === sup.id) openCrP -= toPaise(dn.total_amount);
+    for (const sp of ext.supplierPaymentsBeforePeriod) if (sp.supplier_id === sup.id) openCrP -= toPaise(sp.amount);
+
+    let sTxCrP = 0;
+    let sTxDrP = 0;
+    for (const pur of ext.purchasesInPeriod) if (pur.supplier_id === sup.id) sTxCrP += toPaise(pur.grand_total);
+    for (const dn of ext.debitNotesInPeriod) if (dn.supplier_id === sup.id) sTxDrP += toPaise(dn.total_amount);
+    for (const sp of ext.supplierPaymentsInPeriod) if (sp.supplier_id === sup.id) sTxDrP += toPaise(sp.amount);
+
+    const balCrP = openCrP + sTxCrP - sTxDrP;
+    creditorsOpenNetCrP += openCrP;
+    creditorsTxDrP += sTxDrP;
+    creditorsTxCrP += sTxCrP;
     creditorsCloseCrP += balCrP;
+    if (balCrP >= 0) sundryCreditorsGrossCrP += balCrP;
+    else supplierAdvancesDrP += Math.abs(balCrP);
   }
 
-  const netSalesTaxableP =
-    ds.invoices.reduce((s, i) => s + i.taxableAmountP, 0) -
-    ds.activeCreditNotes.reduce((s, c) => s + c.taxableAmountP, 0);
+  const grossSalesTaxableP = ds.invoices.reduce((s, i) => s + i.taxableAmountP, 0);
+  const creditNoteTaxableP = ds.activeCreditNotes.reduce((s, c) => s + c.taxableAmountP, 0);
+  const netSalesTaxableP = grossSalesTaxableP - creditNoteTaxableP;
 
-  const netPurchaseTaxableP =
-    ext.purchasesInPeriod.reduce((s, p) => s + toPaise(p.subtotal), 0) -
-    ext.debitNotesInPeriod.reduce((s, d) => s + toPaise(d.taxable_amount), 0);
+  const grossPurchaseTaxableP = ext.purchasesInPeriod.reduce((s, p) => s + toPaise(p.subtotal), 0);
+  const debitNoteTaxableP = ext.debitNotesInPeriod.reduce((s, d) => s + toPaise(d.taxable_amount), 0);
+  const netPurchaseTaxableP = grossPurchaseTaxableP - debitNoteTaxableP;
 
   let directFreightP = 0;
+  let directPackingP = 0;
   let indirectExpP = 0;
   const expenseByCat = new Map<string, number>();
   for (const e of ext.expensesInPeriod) {
     const txP = toPaise(e.taxable_amount);
-    if (e.category === 'FREIGHT' || e.category === 'PACKING') directFreightP += txP;
+    if (e.category === 'FREIGHT') directFreightP += txP;
+    else if (e.category === 'PACKING') directPackingP += txP;
     else indirectExpP += txP;
     expenseByCat.set(e.category, (expenseByCat.get(e.category) ?? 0) + txP);
   }
-  // Include supplier bill charges as direct freight
-  directFreightP += ext.purchasesInPeriod.reduce((s, p) => s + toPaise(p.charges_total), 0);
+  const purchaseBillChargesP = ext.purchasesInPeriod.reduce((s, p) => s + toPaise(p.charges_total), 0);
+  directFreightP += purchaseBillChargesP;
+  const totalDirectExpensesP = directFreightP + directPackingP;
 
   const activeBanks = ext.bankAccounts.filter((b) => b.is_active);
   const perBankLines = activeBanks.map((bank) => {
     const bankBookForOne = buildCashOrBankBookSheet(ds, ext, 'BANK', bank.id);
+    const openP = toPaise(bankBookForOne.rows[0]?.Running_Balance ?? 0);
+    const txDrP = toPaise(bankBookForOne.totalsRow?.Receipt_Dr ?? 0);
+    const txCrP = toPaise(bankBookForOne.totalsRow?.Payment_Cr ?? 0);
     const balP = toPaise(bankBookForOne.totalsRow?.Running_Balance ?? 0);
     const last4 = bank.account_number.trim().slice(-4);
     return {
       group: 'Current Assets',
       ledger: `${bank.bank_name.trim()} — A/c ${last4}`,
+      shortLabel: `${bank.bank_name.trim()} (${last4})`,
       drP: balP >= 0 ? balP : 0,
       crP: balP < 0 ? Math.abs(balP) : 0,
+      openP,
+      txDrP,
+      txCrP,
       balP,
     };
   });
@@ -2664,7 +2726,7 @@ export async function buildFinalAccountsSheets(
     {
       group: 'Direct Expenses',
       ledger: 'Freight & Packing Charges',
-      drP: directFreightP,
+      drP: totalDirectExpensesP,
       crP: 0,
     },
     ...[...expenseByCat.entries()]
@@ -2728,7 +2790,7 @@ export async function buildFinalAccountsSheets(
   const grossProfitP =
     netSalesTaxableP +
     stockStats.closingStockValueP -
-    (stockStats.openingStockValueP + netPurchaseTaxableP + directFreightP);
+    (stockStats.openingStockValueP + netPurchaseTaxableP + totalDirectExpensesP);
   const gpPct = netSalesTaxableP > 0 ? r2((grossProfitP / netSalesTaxableP) * 100) : 0;
   const netProfitP = grossProfitP - indirectExpP;
   const npPct = netSalesTaxableP > 0 ? r2((netProfitP / netSalesTaxableP) * 100) : 0;
@@ -2744,7 +2806,7 @@ export async function buildFinalAccountsSheets(
     rows: [
       { Section: 'Trading A/c', Particulars: 'Opening Stock', Dr_Expense: toRupees(stockStats.openingStockValueP), Cr_Income: 0 },
       { Section: 'Trading A/c', Particulars: 'Net Purchases (Less Debit Notes)', Dr_Expense: toRupees(netPurchaseTaxableP), Cr_Income: 0 },
-      { Section: 'Trading A/c', Particulars: 'Direct Freight & Packing', Dr_Expense: toRupees(directFreightP), Cr_Income: 0 },
+      { Section: 'Trading A/c', Particulars: 'Direct Freight & Packing', Dr_Expense: toRupees(totalDirectExpensesP), Cr_Income: 0 },
       { Section: 'Trading A/c', Particulars: 'Net Sales (Less Credit Notes)', Dr_Expense: 0, Cr_Income: toRupees(netSalesTaxableP) },
       { Section: 'Trading A/c', Particulars: 'Closing Stock Valuation', Dr_Expense: 0, Cr_Income: toRupees(stockStats.closingStockValueP) },
       {
@@ -2770,7 +2832,7 @@ export async function buildFinalAccountsSheets(
     totalsRow: {
       Section: 'SUMMARY',
       Particulars: `Gross Profit: ₹${toRupees(grossProfitP).toFixed(2)} | Net Profit: ₹${toRupees(netProfitP).toFixed(2)}`,
-      Dr_Expense: toRupees(stockStats.openingStockValueP + netPurchaseTaxableP + directFreightP + indirectExpP),
+      Dr_Expense: toRupees(stockStats.openingStockValueP + netPurchaseTaxableP + totalDirectExpensesP + indirectExpP),
       Cr_Income: toRupees(netSalesTaxableP + stockStats.closingStockValueP),
     },
   };
@@ -2818,7 +2880,970 @@ export async function buildFinalAccountsSheets(
     },
   };
 
-  return { trialBalance, tradingPl, balanceSheet };
+  // =========================================================================
+  // 4. STANDARD TALLYPRIME STRUCTURED STATEMENTS (SAME EXACT VERIFIED MATH)
+  // =========================================================================
+  const fromDisplay = formatTallyDate(ds.period.fromDate);
+  const toDisplay = formatTallyDate(ds.period.toDate);
+  const baseHeader = (reportTitle: string, periodLabel: string): TallyHeaderMeta => ({
+    firmName: ds.seller.firmName,
+    address: ds.seller.address,
+    gstin: ds.seller.gstin,
+    state: ds.seller.state,
+    reportTitle,
+    periodLabel,
+    fromDateDisplay: fromDisplay,
+    toDateDisplay: toDisplay,
+  });
+
+  const EXPENSE_LABELS: Record<string, string> = {
+    ELECTRICITY: 'Light Bill / Electricity',
+    VEHICLE: 'Vehicle / Fuel',
+    RENT: 'Rent',
+    SALARY: 'Salary',
+    OFFICE: 'Office',
+    OTHER: 'Other',
+    FREIGHT: 'Freight',
+    PACKING: 'Packing',
+  };
+  const INDIRECT_ORDER = ['ELECTRICITY', 'VEHICLE', 'RENT', 'SALARY', 'OFFICE', 'OTHER'];
+  const indirectCatEntries: Array<{ key: string; label: string; amtP: number }> = [];
+  for (const cat of INDIRECT_ORDER) {
+    const valP = expenseByCat.get(cat) ?? 0;
+    if (valP > 0) indirectCatEntries.push({ key: cat, label: EXPENSE_LABELS[cat] ?? cat, amtP: valP });
+  }
+  for (const [cat, valP] of expenseByCat.entries()) {
+    if (cat !== 'FREIGHT' && cat !== 'PACKING' && !INDIRECT_ORDER.includes(cat) && valP > 0) {
+      indirectCatEntries.push({ key: cat, label: EXPENSE_LABELS[cat] ?? cat, amtP: valP });
+    }
+  }
+
+  const pctOf = (amtP: number): number | null =>
+    netSalesTaxableP > 0 ? r2((amtP / netSalesTaxableP) * 100) : null;
+
+  // --- 4A. TALLY TRIAL BALANCE (Canonical Primary Group Order) ---
+  const outGstP = Math.max(0, gstr3b.outIgstP + gstr3b.outCgstP + gstr3b.outSgstP);
+  const inGstP = Math.max(0, gstr3b.inIgstP + gstr3b.inCgstP + gstr3b.inSgstP);
+  const netDutiesCrP = outGstP - inGstP;
+
+  const assetBanks = perBankLines.filter((b) => b.balP >= 0);
+  const loanBanks = perBankLines.filter((b) => b.balP < 0);
+  const fallbackBankAssetP = perBankLines.length === 0 ? Math.max(0, closingBankP) : 0;
+  const fallbackBankLoanP = perBankLines.length === 0 ? Math.max(0, -closingBankP) : 0;
+
+  const tbLines: TallyTrialBalanceLine[] = [];
+  const pushTbLine = (
+    id: string,
+    label: string,
+    level: 0 | 1 | 2,
+    openDrP: number,
+    openCrP: number,
+    txDrP: number,
+    txCrP: number,
+    closeDrP: number,
+    closeCrP: number,
+    isItalic = false
+  ) => {
+    tbLines.push({
+      id,
+      label,
+      level,
+      isBold: level === 0,
+      isItalic: isItalic || level === 2,
+      openingDr: toRupees(openDrP),
+      openingCr: toRupees(openCrP),
+      txDr: toRupees(txDrP),
+      txCr: toRupees(txCrP),
+      closingDr: toRupees(closeDrP),
+      closingCr: toRupees(closeCrP),
+    });
+  };
+
+  // Compute primary-group totals first so Capital Account & Diff in Opening Balances reconcile exactly
+  const loansCloseCrP =
+    loanBanks.reduce((s, b) => s + Math.abs(b.balP), 0) + fallbackBankLoanP;
+  const loansOpenCrP =
+    loanBanks.reduce((s, b) => s + Math.max(0, -b.openP), 0) +
+    (fallbackBankLoanP > 0 ? Math.max(0, -openingBankTotalP) : 0);
+
+  const curLiabCloseDrP = Math.max(0, -creditorsCloseCrP) + Math.max(0, -netDutiesCrP);
+  const curLiabCloseCrP = Math.max(0, creditorsCloseCrP) + Math.max(0, netDutiesCrP);
+  const curLiabNetCloseCrP = creditorsCloseCrP + netDutiesCrP;
+  const curLiabOpenNetCrP = creditorsOpenNetCrP;
+  const curLiabTxDrP = creditorsTxDrP + inGstP;
+  const curLiabTxCrP = creditorsTxCrP + outGstP;
+
+  const assetBankCloseDrP =
+    assetBanks.reduce((s, b) => s + b.balP, 0) + fallbackBankAssetP;
+  const assetBankOpenNetP =
+    perBankLines.length > 0
+      ? assetBanks.reduce((s, b) => s + b.openP, 0)
+      : fallbackBankAssetP > 0 || fallbackBankLoanP === 0
+        ? openingBankTotalP
+        : 0;
+  const assetBankTxDrP =
+    perBankLines.length > 0 ? assetBanks.reduce((s, b) => s + b.txDrP, 0) : bankTxDrTotalP;
+  const assetBankTxCrP =
+    perBankLines.length > 0 ? assetBanks.reduce((s, b) => s + b.txCrP, 0) : bankTxCrTotalP;
+
+  const curAssetsCloseNetDrP =
+    stockStats.openingStockValueP + debtorsCloseDrP + closingCashP + assetBankCloseDrP;
+  const curAssetsOpenNetDrP =
+    stockStats.openingStockValueP + debtorsOpenNetP + openingCashP + assetBankOpenNetP;
+  const curAssetsTxDrP = debtorsTxDrP + cashTxDrP + assetBankTxDrP;
+  const curAssetsTxCrP = debtorsTxCrP + cashTxCrP + assetBankTxCrP;
+
+  // Non-capital Closing Dr & Cr sums (net per primary group — standard TallyPrime Trial Balance)
+  const grpDrSum =
+    (curAssetsCloseNetDrP >= 0 ? curAssetsCloseNetDrP : 0) +
+    (curLiabNetCloseCrP < 0 ? Math.abs(curLiabNetCloseCrP) : 0) +
+    (netSalesTaxableP < 0 ? Math.abs(netSalesTaxableP) : 0) +
+    (netPurchaseTaxableP >= 0 ? netPurchaseTaxableP : 0) +
+    totalDirectExpensesP +
+    indirectExpP;
+
+  const grpCrSum =
+    loansCloseCrP +
+    (curLiabNetCloseCrP >= 0 ? curLiabNetCloseCrP : 0) +
+    (curAssetsCloseNetDrP < 0 ? Math.abs(curAssetsCloseNetDrP) : 0) +
+    (netSalesTaxableP >= 0 ? netSalesTaxableP : 0) +
+    (netPurchaseTaxableP < 0 ? Math.abs(netPurchaseTaxableP) : 0);
+
+  const tbCapitalCloseDiffP = grpDrSum - grpCrSum; // >= 0 -> Capital (Cr), < 0 -> Diff in Opening Balances (Dr)
+
+  // Opening balance Capital reconciliation
+  const openNonCapDrP =
+    (curAssetsOpenNetDrP >= 0 ? curAssetsOpenNetDrP : 0) +
+    (curLiabOpenNetCrP < 0 ? Math.abs(curLiabOpenNetCrP) : 0);
+  const openNonCapCrP =
+    loansOpenCrP +
+    (curLiabOpenNetCrP >= 0 ? curLiabOpenNetCrP : 0) +
+    (curAssetsOpenNetDrP < 0 ? Math.abs(curAssetsOpenNetDrP) : 0);
+  const tbCapitalOpenDiffP = openNonCapDrP - openNonCapCrP;
+
+  // 1. Capital Account
+  const capOpenCrP = Math.max(0, tbCapitalOpenDiffP);
+  const capCloseCrP = Math.max(0, tbCapitalCloseDiffP);
+  if (capCloseCrP > 0 || capOpenCrP > 0) {
+    pushTbLine('tb-capital', 'Capital Account', 0, 0, capOpenCrP, 0, 0, 0, capCloseCrP);
+    pushTbLine(
+      'tb-capital-sub',
+      'Proprietor Capital / Opening Reserve',
+      1,
+      0,
+      capOpenCrP,
+      0,
+      0,
+      0,
+      capCloseCrP,
+      true
+    );
+  }
+
+  // 2. Loans (Liability) — only if non-zero
+  if (loansCloseCrP > 0) {
+    pushTbLine('tb-loans', 'Loans (Liability)', 0, 0, loansOpenCrP, 0, 0, 0, loansCloseCrP);
+    for (const lb of loanBanks) {
+      pushTbLine(
+        `tb-loan-${lb.shortLabel}`,
+        `${lb.shortLabel} (CC/OD)`,
+        1,
+        0,
+        Math.max(0, -lb.openP),
+        lb.txDrP,
+        lb.txCrP,
+        0,
+        Math.abs(lb.balP),
+        true
+      );
+    }
+    if (fallbackBankLoanP > 0) {
+      pushTbLine(
+        'tb-loan-fallback',
+        'Bank OD A/c',
+        1,
+        0,
+        Math.max(0, -openingBankTotalP),
+        bankTxDrTotalP,
+        bankTxCrTotalP,
+        0,
+        fallbackBankLoanP,
+        true
+      );
+    }
+  }
+
+  // 3. Current Liabilities (Duties & Taxes + Sundry Creditors)
+  void curLiabCloseDrP;
+  void curLiabCloseCrP;
+  pushTbLine(
+    'tb-cur-liab',
+    'Current Liabilities',
+    0,
+    curLiabOpenNetCrP < 0 ? Math.abs(curLiabOpenNetCrP) : 0,
+    curLiabOpenNetCrP >= 0 ? curLiabOpenNetCrP : 0,
+    curLiabTxDrP,
+    curLiabTxCrP,
+    curLiabNetCloseCrP < 0 ? Math.abs(curLiabNetCloseCrP) : 0,
+    curLiabNetCloseCrP >= 0 ? curLiabNetCloseCrP : 0
+  );
+  pushTbLine(
+    'tb-duties',
+    'Duties & Taxes',
+    1,
+    0,
+    0,
+    inGstP,
+    outGstP,
+    netDutiesCrP < 0 ? Math.abs(netDutiesCrP) : 0,
+    netDutiesCrP >= 0 ? netDutiesCrP : 0
+  );
+  pushTbLine('tb-duties-out', 'Output GST', 2, 0, 0, 0, outGstP, 0, outGstP, true);
+  pushTbLine('tb-duties-in', 'Input GST (ITC)', 2, 0, 0, inGstP, 0, inGstP, 0, true);
+  pushTbLine(
+    'tb-creditors',
+    'Sundry Creditors',
+    1,
+    creditorsOpenNetCrP < 0 ? Math.abs(creditorsOpenNetCrP) : 0,
+    creditorsOpenNetCrP >= 0 ? creditorsOpenNetCrP : 0,
+    creditorsTxDrP,
+    creditorsTxCrP,
+    creditorsCloseCrP < 0 ? Math.abs(creditorsCloseCrP) : 0,
+    creditorsCloseCrP >= 0 ? creditorsCloseCrP : 0
+  );
+
+  // 4. Current Assets (Opening Stock, Sundry Debtors, Cash-in-Hand, Bank Accounts)
+  pushTbLine(
+    'tb-cur-assets',
+    'Current Assets',
+    0,
+    curAssetsOpenNetDrP >= 0 ? curAssetsOpenNetDrP : 0,
+    curAssetsOpenNetDrP < 0 ? Math.abs(curAssetsOpenNetDrP) : 0,
+    curAssetsTxDrP,
+    curAssetsTxCrP,
+    curAssetsCloseNetDrP >= 0 ? curAssetsCloseNetDrP : 0,
+    curAssetsCloseNetDrP < 0 ? Math.abs(curAssetsCloseNetDrP) : 0
+  );
+  if (stockStats.openingStockValueP > 0) {
+    pushTbLine(
+      'tb-open-stock',
+      'Opening Stock',
+      1,
+      stockStats.openingStockValueP,
+      0,
+      0,
+      0,
+      stockStats.openingStockValueP,
+      0
+    );
+  }
+  pushTbLine(
+    'tb-debtors',
+    'Sundry Debtors',
+    1,
+    debtorsOpenNetP >= 0 ? debtorsOpenNetP : 0,
+    debtorsOpenNetP < 0 ? Math.abs(debtorsOpenNetP) : 0,
+    debtorsTxDrP,
+    debtorsTxCrP,
+    debtorsCloseDrP >= 0 ? debtorsCloseDrP : 0,
+    debtorsCloseDrP < 0 ? Math.abs(debtorsCloseDrP) : 0
+  );
+  pushTbLine(
+    'tb-cash',
+    'Cash-in-Hand',
+    1,
+    openingCashP >= 0 ? openingCashP : 0,
+    openingCashP < 0 ? Math.abs(openingCashP) : 0,
+    cashTxDrP,
+    cashTxCrP,
+    closingCashP >= 0 ? closingCashP : 0,
+    closingCashP < 0 ? Math.abs(closingCashP) : 0
+  );
+  pushTbLine(
+    'tb-banks',
+    'Bank Accounts',
+    1,
+    assetBankOpenNetP >= 0 ? assetBankOpenNetP : 0,
+    assetBankOpenNetP < 0 ? Math.abs(assetBankOpenNetP) : 0,
+    assetBankTxDrP,
+    assetBankTxCrP,
+    assetBankCloseDrP,
+    0
+  );
+  if (perBankLines.length > 0) {
+    for (const b of assetBanks) {
+      pushTbLine(
+        `tb-bank-${b.shortLabel}`,
+        b.shortLabel,
+        2,
+        b.openP >= 0 ? b.openP : 0,
+        b.openP < 0 ? Math.abs(b.openP) : 0,
+        b.txDrP,
+        b.txCrP,
+        b.balP,
+        0,
+        true
+      );
+    }
+  } else if (fallbackBankAssetP > 0) {
+    pushTbLine(
+      'tb-bank-all',
+      ds.config.bankLedger || 'Bank / UPI Accounts',
+      2,
+      openingBankTotalP >= 0 ? openingBankTotalP : 0,
+      openingBankTotalP < 0 ? Math.abs(openingBankTotalP) : 0,
+      bankTxDrTotalP,
+      bankTxCrTotalP,
+      fallbackBankAssetP,
+      0,
+      true
+    );
+  }
+
+  // 5. Sales Accounts
+  pushTbLine(
+    'tb-sales',
+    'Sales Accounts',
+    0,
+    0,
+    0,
+    creditNoteTaxableP,
+    grossSalesTaxableP,
+    netSalesTaxableP < 0 ? Math.abs(netSalesTaxableP) : 0,
+    netSalesTaxableP >= 0 ? netSalesTaxableP : 0
+  );
+  pushTbLine('tb-sales-gross', 'Sales', 1, 0, 0, 0, grossSalesTaxableP, 0, grossSalesTaxableP, true);
+  if (creditNoteTaxableP > 0) {
+    pushTbLine(
+      'tb-sales-return',
+      'Sales Return (Credit Notes)',
+      1,
+      0,
+      0,
+      creditNoteTaxableP,
+      0,
+      creditNoteTaxableP,
+      0,
+      true
+    );
+  }
+
+  // 6. Purchase Accounts
+  pushTbLine(
+    'tb-purchases',
+    'Purchase Accounts',
+    0,
+    0,
+    0,
+    grossPurchaseTaxableP,
+    debitNoteTaxableP,
+    netPurchaseTaxableP >= 0 ? netPurchaseTaxableP : 0,
+    netPurchaseTaxableP < 0 ? Math.abs(netPurchaseTaxableP) : 0
+  );
+  pushTbLine(
+    'tb-purchases-gross',
+    'Purchases',
+    1,
+    0,
+    0,
+    grossPurchaseTaxableP,
+    0,
+    grossPurchaseTaxableP,
+    0,
+    true
+  );
+  if (debitNoteTaxableP > 0) {
+    pushTbLine(
+      'tb-purchases-return',
+      'Purchase Return (Debit Notes)',
+      1,
+      0,
+      0,
+      0,
+      debitNoteTaxableP,
+      0,
+      debitNoteTaxableP,
+      true
+    );
+  }
+
+  // 7. Direct Expenses
+  if (totalDirectExpensesP > 0) {
+    pushTbLine('tb-direct-exp', 'Direct Expenses', 0, 0, 0, totalDirectExpensesP, 0, totalDirectExpensesP, 0);
+    if (directFreightP > 0) {
+      pushTbLine('tb-direct-freight', 'Freight', 1, 0, 0, directFreightP, 0, directFreightP, 0, true);
+    }
+    if (directPackingP > 0) {
+      pushTbLine('tb-direct-packing', 'Packing', 1, 0, 0, directPackingP, 0, directPackingP, 0, true);
+    }
+  }
+
+  // 8. Indirect Expenses
+  if (indirectExpP > 0) {
+    pushTbLine('tb-indirect-exp', 'Indirect Expenses', 0, 0, 0, indirectExpP, 0, indirectExpP, 0);
+    for (const item of indirectCatEntries) {
+      pushTbLine(`tb-ind-${item.key}`, item.label, 1, 0, 0, item.amtP, 0, item.amtP, 0, true);
+    }
+  }
+
+  // 9. Diff. in Opening Balances (only if non-zero)
+  if (tbCapitalCloseDiffP < 0) {
+    pushTbLine(
+      'tb-diff-open',
+      'Diff. in Opening Balances',
+      0,
+      tbCapitalOpenDiffP < 0 ? Math.abs(tbCapitalOpenDiffP) : 0,
+      0,
+      0,
+      0,
+      Math.abs(tbCapitalCloseDiffP),
+      0
+    );
+  }
+
+  // Sum ONLY level-0 Primary Groups to guarantee Grand Total matches group column sums exactly
+  const topLines = tbLines.filter((l) => l.level === 0);
+  const tbTotOpenDrP = topLines.reduce((s, l) => s + toPaise(l.openingDr), 0);
+  const tbTotOpenCrP = topLines.reduce((s, l) => s + toPaise(l.openingCr), 0);
+  const tbTotTxDrP = topLines.reduce((s, l) => s + toPaise(l.txDr), 0);
+  const tbTotTxCrP = topLines.reduce((s, l) => s + toPaise(l.txCr), 0);
+  const tbTotCloseDrFinalP = topLines.reduce((s, l) => s + toPaise(l.closingDr), 0);
+  const tbTotCloseCrFinalP = topLines.reduce((s, l) => s + toPaise(l.closingCr), 0);
+
+  const tallyTrialBalance: TallyTrialBalanceStatement = {
+    kind: 'trial-balance',
+    header: baseHeader('Trial Balance', `${fromDisplay} to ${toDisplay}`),
+    hasOpeningBalances: tbTotOpenDrP > 0 || tbTotOpenCrP > 0,
+    rows: tbLines,
+    totals: {
+      openingDr: toRupees(tbTotOpenDrP),
+      openingCr: toRupees(tbTotOpenCrP),
+      txDr: toRupees(tbTotTxDrP),
+      txCr: toRupees(tbTotTxCrP),
+      closingDr: toRupees(tbTotCloseDrFinalP),
+      closingCr: toRupees(tbTotCloseCrFinalP),
+    },
+    isBalanced: tbTotCloseDrFinalP === tbTotCloseCrFinalP,
+  };
+
+  // --- 4B. TALLY TRADING & PROFIT & LOSS (Horizontal T-Format) ---
+  const trLeft: TallyTLine[] = [
+    {
+      id: 'tr-open-stock',
+      label: 'Opening Stock',
+      level: 0,
+      innerAmount: null,
+      outerAmount: toRupees(stockStats.openingStockValueP),
+      isBold: true,
+      pctOfSales: pctOf(stockStats.openingStockValueP),
+    },
+    {
+      id: 'tr-purchases',
+      label: 'Purchase Accounts',
+      level: 0,
+      innerAmount: null,
+      outerAmount: toRupees(netPurchaseTaxableP),
+      isBold: true,
+      pctOfSales: pctOf(netPurchaseTaxableP),
+    },
+    {
+      id: 'tr-purchases-gross',
+      label: 'Gross Purchases',
+      level: 1,
+      innerAmount: toRupees(grossPurchaseTaxableP),
+      outerAmount: null,
+      isItalic: true,
+      pctOfSales: pctOf(grossPurchaseTaxableP),
+    },
+    ...(debitNoteTaxableP > 0
+      ? [
+          {
+            id: 'tr-purchases-ret',
+            label: 'Less: Purchase Returns (Debit Notes)',
+            level: 1 as const,
+            innerAmount: -toRupees(debitNoteTaxableP),
+            outerAmount: null,
+            isItalic: true,
+            pctOfSales: pctOf(-debitNoteTaxableP),
+          },
+        ]
+      : []),
+    ...(totalDirectExpensesP > 0
+      ? [
+          {
+            id: 'tr-direct-exp',
+            label: 'Direct Expenses',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(totalDirectExpensesP),
+            isBold: true,
+            pctOfSales: pctOf(totalDirectExpensesP),
+          },
+          ...(directFreightP > 0
+            ? [
+                {
+                  id: 'tr-direct-freight',
+                  label: 'Freight',
+                  level: 1 as const,
+                  innerAmount: toRupees(directFreightP),
+                  outerAmount: null,
+                  isItalic: true,
+                  pctOfSales: pctOf(directFreightP),
+                },
+              ]
+            : []),
+          ...(directPackingP > 0
+            ? [
+                {
+                  id: 'tr-direct-packing',
+                  label: 'Packing',
+                  level: 1 as const,
+                  innerAmount: toRupees(directPackingP),
+                  outerAmount: null,
+                  isItalic: true,
+                  pctOfSales: pctOf(directPackingP),
+                },
+              ]
+            : []),
+        ]
+      : []),
+    ...(grossProfitP >= 0
+      ? [
+          {
+            id: 'tr-gp-co',
+            label: 'Gross Profit c/o',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(grossProfitP),
+            isBold: true,
+            isResult: true,
+            pctOfSales: pctOf(grossProfitP),
+          },
+        ]
+      : []),
+  ];
+
+  const trRight: TallyTLine[] = [
+    {
+      id: 'tr-sales',
+      label: 'Sales Accounts',
+      level: 0,
+      innerAmount: null,
+      outerAmount: toRupees(netSalesTaxableP),
+      isBold: true,
+      pctOfSales: netSalesTaxableP > 0 ? 100 : null,
+    },
+    {
+      id: 'tr-sales-gross',
+      label: 'Gross Sales',
+      level: 1,
+      innerAmount: toRupees(grossSalesTaxableP),
+      outerAmount: null,
+      isItalic: true,
+      pctOfSales: pctOf(grossSalesTaxableP),
+    },
+    ...(creditNoteTaxableP > 0
+      ? [
+          {
+            id: 'tr-sales-ret',
+            label: 'Less: Sales Returns (Credit Notes)',
+            level: 1 as const,
+            innerAmount: -toRupees(creditNoteTaxableP),
+            outerAmount: null,
+            isItalic: true,
+            pctOfSales: pctOf(-creditNoteTaxableP),
+          },
+        ]
+      : []),
+    {
+      id: 'tr-close-stock',
+      label: 'Closing Stock',
+      level: 0,
+      innerAmount: null,
+      outerAmount: toRupees(stockStats.closingStockValueP),
+      isBold: true,
+      pctOfSales: pctOf(stockStats.closingStockValueP),
+    },
+    ...(grossProfitP < 0
+      ? [
+          {
+            id: 'tr-gl-co',
+            label: 'Gross Loss c/o',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(Math.abs(grossProfitP)),
+            isBold: true,
+            isResult: true,
+            pctOfSales: pctOf(Math.abs(grossProfitP)),
+          },
+        ]
+      : []),
+  ];
+
+  const trLeftTotalP =
+    stockStats.openingStockValueP +
+    netPurchaseTaxableP +
+    totalDirectExpensesP +
+    (grossProfitP >= 0 ? grossProfitP : 0);
+  const trRightTotalP =
+    netSalesTaxableP +
+    stockStats.closingStockValueP +
+    (grossProfitP < 0 ? Math.abs(grossProfitP) : 0);
+
+  const plLeft: TallyTLine[] = [
+    ...(grossProfitP < 0
+      ? [
+          {
+            id: 'pl-gl-bf',
+            label: 'Gross Loss b/f',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(Math.abs(grossProfitP)),
+            isBold: true,
+            isResult: true,
+            pctOfSales: pctOf(Math.abs(grossProfitP)),
+          },
+        ]
+      : []),
+    {
+      id: 'pl-indirect',
+      label: 'Indirect Expenses',
+      level: 0,
+      innerAmount: null,
+      outerAmount: toRupees(indirectExpP),
+      isBold: true,
+      pctOfSales: pctOf(indirectExpP),
+    },
+    ...indirectCatEntries.map((item) => ({
+      id: `pl-ind-${item.key}`,
+      label: item.label,
+      level: 1 as const,
+      innerAmount: toRupees(item.amtP),
+      outerAmount: null,
+      isItalic: true,
+      pctOfSales: pctOf(item.amtP),
+    })),
+    ...(netProfitP >= 0
+      ? [
+          {
+            id: 'pl-np',
+            label: 'Nett Profit',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(netProfitP),
+            isBold: true,
+            isResult: true,
+            pctOfSales: pctOf(netProfitP),
+          },
+        ]
+      : []),
+  ];
+
+  const plRight: TallyTLine[] = [
+    ...(grossProfitP >= 0
+      ? [
+          {
+            id: 'pl-gp-bf',
+            label: 'Gross Profit b/f',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(grossProfitP),
+            isBold: true,
+            isResult: true,
+            pctOfSales: pctOf(grossProfitP),
+          },
+        ]
+      : []),
+    ...(netProfitP < 0
+      ? [
+          {
+            id: 'pl-nl',
+            label: 'Nett Loss',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(Math.abs(netProfitP)),
+            isBold: true,
+            isResult: true,
+            pctOfSales: pctOf(Math.abs(netProfitP)),
+          },
+        ]
+      : []),
+  ];
+
+  const plLeftTotalP =
+    (grossProfitP < 0 ? Math.abs(grossProfitP) : 0) +
+    indirectExpP +
+    (netProfitP >= 0 ? netProfitP : 0);
+  const plRightTotalP =
+    (grossProfitP >= 0 ? grossProfitP : 0) + (netProfitP < 0 ? Math.abs(netProfitP) : 0);
+
+  const tallyTradingPl: TallyTradingPlStatement = {
+    kind: 'trading-pl',
+    header: baseHeader('Trading & Profit & Loss A/c', `For the period ${fromDisplay} to ${toDisplay}`),
+    netSalesAmount: toRupees(netSalesTaxableP),
+    trading: {
+      left: trLeft,
+      right: trRight,
+      leftTotal: toRupees(trLeftTotalP),
+      rightTotal: toRupees(trRightTotalP),
+      isBalanced: trLeftTotalP === trRightTotalP,
+    },
+    pl: {
+      left: plLeft,
+      right: plRight,
+      leftTotal: toRupees(plLeftTotalP),
+      rightTotal: toRupees(plRightTotalP),
+      isBalanced: plLeftTotalP === plRightTotalP,
+    },
+    grossProfit: toRupees(grossProfitP),
+    grossProfitPct: gpPct,
+    netProfit: toRupees(netProfitP),
+    netProfitPct: npPct,
+  };
+
+  // --- 4C. TALLY BALANCE SHEET (Horizontal T-Format: Liabilities | Assets) ---
+  const bsGstPayableP = Math.max(0, gstr3b.netPayableP);
+  const bsGstItcCreditP = Math.max(0, -gstr3b.netPayableP);
+
+  const bsLoansTotalP = loansCloseCrP;
+  const bsCurrentLiabTotalP = bsGstPayableP + sundryCreditorsGrossCrP + customerAdvancesCrP;
+  const bsBankAssetTotalP = assetBankCloseDrP;
+  const bsCurrentAssetsTotalP =
+    stockStats.closingStockValueP +
+    sundryDebtorsGrossDrP +
+    Math.max(0, closingCashP) +
+    bsBankAssetTotalP +
+    bsGstItcCreditP +
+    supplierAdvancesDrP;
+
+  const bsTotalAssetsInclLossP = bsCurrentAssetsTotalP + (netProfitP < 0 ? Math.abs(netProfitP) : 0);
+  const bsNonCapitalLiabP =
+    bsLoansTotalP + bsCurrentLiabTotalP + (netProfitP >= 0 ? netProfitP : 0);
+  const bsCapitalOpeningP = bsTotalAssetsInclLossP - bsNonCapitalLiabP;
+
+  const bsLiabilities: TallyTLine[] = [
+    {
+      id: 'bs-capital',
+      label: 'Capital Account',
+      level: 0,
+      innerAmount: null,
+      outerAmount: toRupees(bsCapitalOpeningP),
+      isBold: true,
+      pctOfSales: null,
+    },
+    ...(bsLoansTotalP > 0
+      ? [
+          {
+            id: 'bs-loans',
+            label: 'Loans (Liability)',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(bsLoansTotalP),
+            isBold: true,
+            pctOfSales: null,
+          },
+          ...loanBanks.map((lb) => ({
+            id: `bs-loan-${lb.shortLabel}`,
+            label: `${lb.shortLabel} (CC/OD)`,
+            level: 1 as const,
+            innerAmount: toRupees(Math.abs(lb.balP)),
+            outerAmount: null,
+            isItalic: true,
+            pctOfSales: null,
+          })),
+          ...(fallbackBankLoanP > 0
+            ? [
+                {
+                  id: 'bs-loan-fallback',
+                  label: 'Bank Overdraft A/c',
+                  level: 1 as const,
+                  innerAmount: toRupees(fallbackBankLoanP),
+                  outerAmount: null,
+                  isItalic: true,
+                  pctOfSales: null,
+                },
+              ]
+            : []),
+        ]
+      : []),
+    {
+      id: 'bs-cur-liab',
+      label: 'Current Liabilities',
+      level: 0,
+      innerAmount: null,
+      outerAmount: toRupees(bsCurrentLiabTotalP),
+      isBold: true,
+      pctOfSales: null,
+    },
+    ...(bsGstPayableP > 0
+      ? [
+          {
+            id: 'bs-duties',
+            label: 'Duties & Taxes (Net GST Payable)',
+            level: 1 as const,
+            innerAmount: toRupees(bsGstPayableP),
+            outerAmount: null,
+            isItalic: true,
+            pctOfSales: null,
+          },
+        ]
+      : []),
+    {
+      id: 'bs-creditors',
+      label: 'Sundry Creditors',
+      level: 1,
+      innerAmount: toRupees(sundryCreditorsGrossCrP),
+      outerAmount: null,
+      isItalic: true,
+      pctOfSales: null,
+    },
+    ...(customerAdvancesCrP > 0
+      ? [
+          {
+            id: 'bs-cust-adv',
+            label: 'Advances from Customers',
+            level: 1 as const,
+            innerAmount: toRupees(customerAdvancesCrP),
+            outerAmount: null,
+            isItalic: true,
+            pctOfSales: null,
+          },
+        ]
+      : []),
+    ...(netProfitP >= 0
+      ? [
+          {
+            id: 'bs-pl-profit',
+            label: 'Profit & Loss A/c (Nett Profit)',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(netProfitP),
+            isBold: true,
+            isResult: true,
+            pctOfSales: null,
+          },
+        ]
+      : []),
+  ];
+
+  const bsAssets: TallyTLine[] = [
+    {
+      id: 'bs-cur-assets',
+      label: 'Current Assets',
+      level: 0,
+      innerAmount: null,
+      outerAmount: toRupees(bsCurrentAssetsTotalP),
+      isBold: true,
+      pctOfSales: null,
+    },
+    {
+      id: 'bs-close-stock',
+      label: 'Closing Stock',
+      level: 1,
+      innerAmount: toRupees(stockStats.closingStockValueP),
+      outerAmount: null,
+      isItalic: true,
+      pctOfSales: null,
+    },
+    {
+      id: 'bs-debtors',
+      label: 'Sundry Debtors',
+      level: 1,
+      innerAmount: toRupees(sundryDebtorsGrossDrP),
+      outerAmount: null,
+      isItalic: true,
+      pctOfSales: null,
+    },
+    {
+      id: 'bs-cash',
+      label: 'Cash-in-Hand',
+      level: 1,
+      innerAmount: toRupees(Math.max(0, closingCashP)),
+      outerAmount: null,
+      isItalic: true,
+      pctOfSales: null,
+    },
+    {
+      id: 'bs-banks',
+      label: 'Bank Accounts',
+      level: 1,
+      innerAmount: bsBankAssetTotalP > 0 && perBankLines.length === 0 ? toRupees(bsBankAssetTotalP) : null,
+      outerAmount: null,
+      isItalic: true,
+      pctOfSales: null,
+    },
+    ...assetBanks.map((b) => ({
+      id: `bs-bank-${b.shortLabel}`,
+      label: b.shortLabel,
+      level: 2 as const,
+      innerAmount: toRupees(b.balP),
+      outerAmount: null,
+      isItalic: true,
+      pctOfSales: null,
+    })),
+    ...(bsGstItcCreditP > 0
+      ? [
+          {
+            id: 'bs-itc',
+            label: 'Duties & Taxes (Input Tax Credit)',
+            level: 1 as const,
+            innerAmount: toRupees(bsGstItcCreditP),
+            outerAmount: null,
+            isItalic: true,
+            pctOfSales: null,
+          },
+        ]
+      : []),
+    ...(supplierAdvancesDrP > 0
+      ? [
+          {
+            id: 'bs-sup-adv',
+            label: 'Advances to Suppliers',
+            level: 1 as const,
+            innerAmount: toRupees(supplierAdvancesDrP),
+            outerAmount: null,
+            isItalic: true,
+            pctOfSales: null,
+          },
+        ]
+      : []),
+    ...(netProfitP < 0
+      ? [
+          {
+            id: 'bs-pl-loss',
+            label: 'Profit & Loss A/c (Nett Loss)',
+            level: 0 as const,
+            innerAmount: null,
+            outerAmount: toRupees(Math.abs(netProfitP)),
+            isBold: true,
+            isResult: true,
+            pctOfSales: null,
+          },
+        ]
+      : []),
+  ];
+
+  const bsTotalLiabP = bsCapitalOpeningP + bsNonCapitalLiabP;
+  const tallyBalanceSheet: TallyBalanceSheetStatement = {
+    kind: 'balance-sheet',
+    header: baseHeader('Balance Sheet', `as at ${toDisplay}`),
+    liabilities: bsLiabilities,
+    assets: bsAssets,
+    totalLiabilities: toRupees(bsTotalLiabP),
+    totalAssets: toRupees(bsTotalAssetsInclLossP),
+    isBalanced: bsTotalLiabP === bsTotalAssetsInclLossP,
+  };
+
+  return {
+    trialBalance,
+    tradingPl,
+    balanceSheet,
+    tally: {
+      trialBalance: tallyTrialBalance,
+      tradingPl: tallyTradingPl,
+      balanceSheet: tallyBalanceSheet,
+    },
+  };
 }
 
 // ============================================================================
