@@ -48,6 +48,14 @@ export interface ParsedPurchaseLine {
   suggested_variant_label: string | null;
 }
 
+export interface DuplicatePurchaseBillInfo {
+  id: string;
+  invoice_no: string;
+  invoice_date: string;
+  grand_total: number;
+  supplier_name: string;
+}
+
 export interface ParsedPurchaseDocument {
   source_file_type: 'PT' | 'PDF' | 'IMAGE' | 'EXCEL';
   source_file_name: string;
@@ -69,6 +77,7 @@ export interface ParsedPurchaseDocument {
   items: ParsedPurchaseLine[];
   raw_text: string;
   warnings: string[];
+  duplicate_bill: DuplicatePurchaseBillInfo | null;
 }
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -224,7 +233,10 @@ export function extractStructuredPurchaseFromText(
   rawInput: string,
   shopState: string,
   shopGstin: string
-): Omit<ParsedPurchaseDocument, 'source_file_type' | 'source_file_name' | 'matched_supplier_id'> {
+): Omit<
+  ParsedPurchaseDocument,
+  'source_file_type' | 'source_file_name' | 'matched_supplier_id' | 'duplicate_bill'
+> {
   const cleanText = stripPrinterControls(rawInput);
   const warnings: string[] = [];
 
@@ -634,7 +646,12 @@ async function parseSpreadsheetBuffer(
   ext: string,
   shopState: string,
   shopGstin: string
-): Promise<Omit<ParsedPurchaseDocument, 'source_file_type' | 'source_file_name' | 'matched_supplier_id'>> {
+): Promise<
+  Omit<
+    ParsedPurchaseDocument,
+    'source_file_type' | 'source_file_name' | 'matched_supplier_id' | 'duplicate_bill'
+  >
+> {
   let rowsAsText: string[] = [];
 
   if (ext === '.csv') {
@@ -709,7 +726,7 @@ export async function parseFactoryPurchaseFile(
   let sourceType: 'PT' | 'PDF' | 'IMAGE' | 'EXCEL' = 'PT';
   let parsedCore: Omit<
     ParsedPurchaseDocument,
-    'source_file_type' | 'source_file_name' | 'matched_supplier_id'
+    'source_file_type' | 'source_file_name' | 'matched_supplier_id' | 'duplicate_bill'
   >;
 
   if (ext === '.pt' || ext === '.prn' || ext === '.txt' || mime.startsWith('text/')) {
@@ -801,7 +818,7 @@ export async function parseFactoryPurchaseFile(
       ? 'IGST'
       : 'CGST_SGST';
 
-  // Suggest Inventory Variant matches for each parsed line
+  // Suggest Inventory Variant matches and auto-compute pack counts for each parsed line
   const itemsWithSuggestions = parsedCore.items.map((item) => {
     const normName = item.product_name.toLowerCase().replace(/[^a-z0-9]/g, '');
     let bestVariant: (typeof variants)[number] | undefined;
@@ -822,15 +839,97 @@ export async function parseFactoryPurchaseFile(
       }
     }
 
+    let piecesPerPack = bestVariant?.product.pieces_per_pack ?? (item.pieces_per_pack > 0 ? item.pieces_per_pack : 1);
+    let packs = Number(item.packs) || 0;
+    let qtyPcs = Number(item.qty_pcs) || 0;
+
+    // Secondary hint from description e.g. "(2 Packs x 6)" or "3 pack x 12"
+    if (packs <= 0) {
+      const descPackMatch = /(\d+)\s*(?:packs?|pkts?|boxes?|sets?)\s*[xX×*]\s*(\d+)/i.exec(
+        item.product_name
+      );
+      if (descPackMatch) {
+        const hintPacks = Number(descPackMatch[1]);
+        const hintPpp = Number(descPackMatch[2]);
+        if (hintPacks > 0 && hintPpp > 0) {
+          packs = hintPacks;
+          if (!bestVariant) {
+            piecesPerPack = hintPpp;
+          }
+          if (qtyPcs <= 0) {
+            qtyPcs = packs * piecesPerPack;
+          }
+        }
+      }
+    }
+
+    if (packs <= 0 && qtyPcs > 0 && piecesPerPack > 0) {
+      if (qtyPcs % piecesPerPack === 0) {
+        packs = qtyPcs / piecesPerPack;
+      } else {
+        packs = Math.floor(qtyPcs / piecesPerPack);
+        parsedCore.warnings.push(
+          `"${item.product_name}": qty (${qtyPcs} pcs) is not an exact multiple of ${piecesPerPack} pcs/pack — auto-set to ${packs} pack(s). Please verify.`
+        );
+      }
+    }
+
     return {
       ...item,
+      packs,
+      qty_pcs: qtyPcs,
+      pieces_per_pack: piecesPerPack,
       suggested_variant_id: bestVariant?.id ?? null,
       suggested_variant_label: bestVariant
         ? `${bestVariant.product.name} (${bestVariant.color} / ${bestVariant.size})`
         : null,
-      pieces_per_pack: bestVariant?.product.pieces_per_pack ?? item.pieces_per_pack,
     };
   });
+
+  // Early duplicate detection (non-CANCELLED bill with same normalized invoice_no for same supplier)
+  let duplicateBill: DuplicatePurchaseBillInfo | null = null;
+  const trimmedInvNo = (parsedCore.invoice_no || '').trim();
+  const trimmedSupName = (parsedCore.supplier_name || '').trim();
+  if (trimmedInvNo && (matchedSupplierId || trimmedSupName)) {
+    const existing = await prisma.purchaseInvoice.findFirst({
+      where: {
+        tenant_id: tenantId,
+        status: { not: 'CANCELLED' },
+        invoice_no: { equals: trimmedInvNo, mode: 'insensitive' },
+        ...(matchedSupplierId
+          ? { supplier_id: matchedSupplierId }
+          : {
+              supplier_id: null,
+              supplier_name: { equals: trimmedSupName, mode: 'insensitive' },
+            }),
+      },
+      select: {
+        id: true,
+        invoice_no: true,
+        invoice_date: true,
+        grand_total: true,
+        supplier_name: true,
+      },
+    });
+    if (existing) {
+      const d = existing.invoice_date;
+      const ymd = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+        d.getUTCDate()
+      ).padStart(2, '0')}`;
+      duplicateBill = {
+        id: existing.id,
+        invoice_no: existing.invoice_no,
+        invoice_date: ymd,
+        grand_total: Number(existing.grand_total),
+        supplier_name: existing.supplier_name,
+      };
+      parsedCore.warnings.unshift(
+        `Duplicate bill detected: "${existing.invoice_no}" for "${existing.supplier_name}" was already posted on ${ymd} (₹${Number(
+          existing.grand_total
+        ).toFixed(2)}).`
+      );
+    }
+  }
 
   return {
     source_file_type: sourceType,
@@ -838,5 +937,6 @@ export async function parseFactoryPurchaseFile(
     matched_supplier_id: matchedSupplierId,
     ...parsedCore,
     items: itemsWithSuggestions,
+    duplicate_bill: duplicateBill,
   };
 }

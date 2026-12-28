@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { CreditNoteStatus, Role, TaxType } from '@prisma/client';
+import ExcelJS from 'exceljs';
 import { createApp } from '../src/app';
 import { prisma } from '../src/lib/prisma';
 import { invalidatePermissionCache } from '../src/services/permissions';
-import { extractStructuredPurchaseFromText } from '../src/services/purchaseParserService';
+import { extractStructuredPurchaseFromText, parseFactoryPurchaseFile } from '../src/services/purchaseParserService';
 import { AUTH_COOKIE_NAME, signAuthToken } from '../src/utils/jwt';
 
 describe('Purchase Module, .pt Scanner & Miracle Accounting Reports', () => {
@@ -17,6 +18,7 @@ describe('Purchase Module, .pt Scanner & Miracle Accounting Reports', () => {
   const ADMIN_A = '11111111-1111-4111-8111-111111111111';
   const ADMIN_B = '22222222-2222-4222-8222-222222222222';
   const SUPPLIER_A_ID = '33333333-3333-4333-8333-333333333333';
+  const SUPPLIER_A2_ID = '33333333-3333-4333-8333-333333333334';
   const PARTY_A_ID = '44444444-4444-4444-8444-444444444444';
   const VARIANT_A_ID = '55555555-5555-4555-8555-555555555555';
 
@@ -34,6 +36,24 @@ describe('Purchase Module, .pt Scanner & Miracle Accounting Reports', () => {
       city: 'Surat',
       state: 'Gujarat',
       opening_balance: 5000,
+      opening_balance_type: 'CR',
+      credit_days: 30,
+      is_active: true,
+      created_at: new Date('2026-04-01T00:00:00Z'),
+      updated_at: new Date('2026-04-01T00:00:00Z'),
+    },
+    {
+      id: SUPPLIER_A2_ID,
+      tenant_id: TENANT_A,
+      firm_name: 'Tirupur Knitwear Co',
+      contact_person: 'Suresh',
+      mobile: '9842012345',
+      email: null,
+      gstin: '33AABCT1429B1Z2',
+      address: 'Avinashi Road',
+      city: 'Tirupur',
+      state: 'Tamil Nadu',
+      opening_balance: 0,
       opening_balance_type: 'CR',
       credit_days: 30,
       is_active: true,
@@ -283,6 +303,13 @@ describe('Purchase Module, .pt Scanner & Miracle Accounting Reports', () => {
       partiesStore.filter((p) => !args?.where?.tenant_id || p.tenant_id === args.where.tenant_id)
     );
 
+    stub(prisma.productVariant, 'findFirst', async (args?: { where?: { id?: string; tenant_id?: string } }) =>
+      variantsStore.find(
+        (v) =>
+          (!args?.where?.id || v.id === args.where.id) &&
+          (!args?.where?.tenant_id || v.tenant_id === args.where.tenant_id)
+      ) ?? null
+    );
     stub(prisma.productVariant, 'findMany', async (args?: { where?: { tenant_id?: string; id?: { in?: string[] } } }) =>
       variantsStore.filter(
         (v) =>
@@ -300,8 +327,10 @@ describe('Purchase Module, .pt Scanner & Miracle Accounting Reports', () => {
         let count = 0;
         for (const v of variantsStore) {
           if ((!args.where.id || v.id === args.where.id) && (!args.where.tenant_id || v.tenant_id === args.where.tenant_id)) {
-            if (typeof args.data.stock_packs === 'object' && args.data.stock_packs?.increment) {
+            if (typeof args.data.stock_packs === 'object' && args.data.stock_packs?.increment !== undefined) {
               v.stock_packs = Number(v.stock_packs) + args.data.stock_packs.increment;
+            } else if (typeof args.data.stock_packs === 'number') {
+              v.stock_packs = args.data.stock_packs;
             }
             count += 1;
           }
@@ -328,21 +357,78 @@ describe('Purchase Module, .pt Scanner & Miracle Accounting Reports', () => {
       return row;
     });
 
-    stub(prisma.purchaseInvoice, 'findFirst', async (args: { where: { id?: string; tenant_id?: string } }) => {
-      const found = purchasesStore.find(
-        (p) =>
-          (!args.where.id || p.id === args.where.id) &&
-          (!args.where.tenant_id || p.tenant_id === args.where.tenant_id)
-      );
-      if (!found) return null;
-      return {
-        ...found,
-        supplier: suppliersStore.find((s) => s.id === found.supplier_id) ?? null,
-        items: purchaseItemsStore.filter((i) => i.purchase_invoice_id === found.id),
-        payments: [],
-        debit_notes: [],
-      };
-    });
+    stub(
+      prisma.purchaseInvoice,
+      'findFirst',
+      async (args: {
+        where: {
+          id?: string;
+          tenant_id?: string;
+          status?: string | { not?: string };
+          invoice_no?: string | { equals?: string; mode?: string };
+          supplier_id?: string | null;
+          supplier_name?: string | { equals?: string; mode?: string };
+        };
+      }) => {
+        const w = args.where;
+        const found = purchasesStore.find((p) => {
+          if (w.id && p.id !== w.id) return false;
+          if (w.tenant_id && p.tenant_id !== w.tenant_id) return false;
+          if (typeof w.status === 'string' && p.status !== w.status) return false;
+          if (typeof w.status === 'object' && w.status?.not && p.status === w.status.not) return false;
+          if (typeof w.invoice_no === 'string' && p.invoice_no !== w.invoice_no) return false;
+          if (typeof w.invoice_no === 'object' && w.invoice_no?.equals !== undefined) {
+            const pNo = String(p.invoice_no ?? '').trim();
+            const qNo = w.invoice_no.equals.trim();
+            if (w.invoice_no.mode === 'insensitive') {
+              if (pNo.toLowerCase() !== qNo.toLowerCase()) return false;
+            } else if (pNo !== qNo) {
+              return false;
+            }
+          }
+          if ('supplier_id' in w && w.supplier_id !== undefined) {
+            if ((p.supplier_id ?? null) !== w.supplier_id) return false;
+          }
+          if (typeof w.supplier_name === 'string' && p.supplier_name !== w.supplier_name) return false;
+          if (typeof w.supplier_name === 'object' && w.supplier_name?.equals !== undefined) {
+            const pName = String(p.supplier_name ?? '').trim();
+            const qName = w.supplier_name.equals.trim();
+            if (w.supplier_name.mode === 'insensitive') {
+              if (pName.toLowerCase() !== qName.toLowerCase()) return false;
+            } else if (pName !== qName) {
+              return false;
+            }
+          }
+          return true;
+        });
+        if (!found) return null;
+        return {
+          ...found,
+          supplier: suppliersStore.find((s) => s.id === found.supplier_id) ?? null,
+          items: purchaseItemsStore.filter((i) => i.purchase_invoice_id === found.id),
+          payments: [],
+          debit_notes: [],
+        };
+      }
+    );
+
+    stub(
+      prisma.purchaseInvoice,
+      'updateMany',
+      async (args: { where: { id?: string; tenant_id?: string }; data: Record<string, unknown> }) => {
+        let count = 0;
+        for (const p of purchasesStore) {
+          if (
+            (!args.where.id || p.id === args.where.id) &&
+            (!args.where.tenant_id || p.tenant_id === args.where.tenant_id)
+          ) {
+            Object.assign(p, args.data, { updated_at: new Date() });
+            count += 1;
+          }
+        }
+        return { count };
+      }
+    );
 
     stub(prisma.purchaseInvoice, 'findMany', async (args?: { where?: { tenant_id?: string; invoice_date?: { gte?: Date; lt?: Date } } }) =>
       purchasesStore.filter((p) => {
@@ -354,10 +440,11 @@ describe('Purchase Module, .pt Scanner & Miracle Accounting Reports', () => {
       })
     );
 
-    stub(prisma.purchaseInvoice, 'groupBy', async (args?: { where?: { tenant_id?: string } }) => {
+    stub(prisma.purchaseInvoice, 'groupBy', async (args?: { where?: { tenant_id?: string; status?: { not?: string } } }) => {
       const map = new Map<string, { total: number; count: number }>();
       for (const p of purchasesStore) {
         if (args?.where?.tenant_id && p.tenant_id !== args.where.tenant_id) continue;
+        if (args?.where?.status?.not && p.status === args.where.status.not) continue;
         if (p.supplier_id) {
           const cur = map.get(p.supplier_id as string) ?? { total: 0, count: 0 };
           cur.total += Number(p.grand_total);
@@ -592,5 +679,147 @@ describe('Purchase Module, .pt Scanner & Miracle Accounting Reports', () => {
     };
     assert.equal(tbJson.totalsRow.Closing_Dr, tbJson.totalsRow.Closing_Cr);
     assert.ok(tbJson.totalsRow.Closing_Dr > 0);
+  });
+
+  it('auto-computes packs from Excel Qty (Pcs), increments stock on POST, reverses on cancel, and prevents duplicate active bills', async () => {
+    const adminACookie = cookieFor(ADMIN_A, TENANT_A);
+    const stockBefore = Number(variantsStore[0].stock_packs); // 12
+
+    // 1. Build a real .xlsx buffer with Qty (Pcs) = 18 (3 packs x 6 pcs/pack) and no Packs column
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Bill');
+    ws.addRow(['M/s: Surat Textile Mills Pvt Ltd']);
+    ws.addRow(['GSTIN: 24AABCS1429B1Z5']);
+    ws.addRow(['Invoice No: JE/26-27/001', 'Invoice Date: 20/12/2026']);
+    ws.addRow(['Item Description', 'HSN', 'Qty', 'Rate', 'GST%', 'Total']);
+    ws.addRow(['Classic Cotton 34B White', '6212', 18, 100, 5, 1890]);
+    ws.addRow(['IGST: 90.00']);
+    ws.addRow(['Grand Total: 1890.00']);
+    const xlsxBuffer = Buffer.from(await wb.xlsx.writeBuffer());
+
+    const parsed = await parseFactoryPurchaseFile(TENANT_A, {
+      buffer: xlsxBuffer,
+      originalname: 'je-001.xlsx',
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+
+    assert.equal(parsed.matched_supplier_id, SUPPLIER_A_ID);
+    assert.equal(parsed.invoice_no, 'JE/26-27/001');
+    assert.equal(parsed.duplicate_bill, null);
+    assert.equal(parsed.items.length, 1);
+    assert.equal(parsed.items[0].suggested_variant_id, VARIANT_A_ID);
+    assert.equal(parsed.items[0].pieces_per_pack, 6);
+    assert.equal(parsed.items[0].packs, 3); // auto-computed 18 / 6
+
+    // 2. Post the parsed bill with packs=0 (relying on backend auto-computation from qty_pcs / pieces_per_pack)
+    const billPayload = (invoiceNo: string, supplierId: string, supplierName: string, packs = 0) => ({
+      supplier_id: supplierId,
+      supplier_name: supplierName,
+      supplier_gstin: supplierId === SUPPLIER_A_ID ? '24AABCS1429B1Z5' : '33AABCT1429B1Z2',
+      supplier_state: supplierId === SUPPLIER_A_ID ? 'Gujarat' : 'Tamil Nadu',
+      invoice_no: invoiceNo,
+      invoice_date: '2026-12-20',
+      tax_type: 'IGST',
+      subtotal: 1800,
+      discount_total: 0,
+      charges_total: 0,
+      cgst_amount: 0,
+      sgst_amount: 0,
+      igst_amount: 90,
+      round_off: 0,
+      grand_total: 1890,
+      itc_eligible: true,
+      sync_stock: true,
+      source_file_type: 'EXCEL',
+      items: [
+        {
+          variant_id: VARIANT_A_ID,
+          product_name: 'Classic Cotton 34B White',
+          hsn_code: '6212',
+          color: 'White',
+          size_label: '34B',
+          packs,
+          pieces_per_pack: 6,
+          qty_pcs: 18,
+          rate: 100,
+          discount_amount: 0,
+          taxable_amount: 1800,
+          gst_pct: 5,
+          cgst_amount: 0,
+          sgst_amount: 0,
+          igst_amount: 90,
+          line_total: 1890,
+        },
+      ],
+    });
+
+    const post1 = await fetch(`${baseUrl}/api/purchases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminACookie },
+      body: JSON.stringify(billPayload('JE/26-27/001', SUPPLIER_A_ID, 'Surat Textile Mills Pvt Ltd', 0)),
+    });
+    assert.equal(post1.status, 201);
+    const body1 = (await post1.json()) as {
+      purchase: { id: string; stock_synced: boolean; packs_added: number; items: Array<{ packs: number; pieces_per_pack: number }> };
+    };
+    assert.equal(body1.purchase.stock_synced, true);
+    assert.equal(body1.purchase.packs_added, 3);
+    assert.equal(body1.purchase.items[0].packs, 3);
+    assert.equal(body1.purchase.items[0].pieces_per_pack, 6);
+    assert.equal(variantsStore[0].stock_packs, stockBefore + 3);
+
+    // 3. Re-parsing the same Excel file now flags duplicate_bill early
+    const reparsed = await parseFactoryPurchaseFile(TENANT_A, {
+      buffer: xlsxBuffer,
+      originalname: 'je-001.xlsx',
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    assert.ok(reparsed.duplicate_bill);
+    assert.equal(reparsed.duplicate_bill?.id, body1.purchase.id);
+    assert.ok(reparsed.warnings.some((w) => w.toLowerCase().includes('duplicate')));
+
+    // 4. Attempting to post duplicate (with different casing & surrounding whitespace) returns 409 and does NOT change stock or payable
+    const supBeforeDup = (await (await fetch(`${baseUrl}/api/suppliers`, { headers: { Cookie: adminACookie } })).json()) as {
+      suppliers: Array<{ id: string; closing_payable: number }>;
+    };
+    const payableBeforeDup = supBeforeDup.suppliers.find((s) => s.id === SUPPLIER_A_ID)!.closing_payable;
+
+    const dupRes = await fetch(`${baseUrl}/api/purchases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminACookie },
+      body: JSON.stringify(billPayload(' je/26-27/001 ', SUPPLIER_A_ID, 'Surat Textile Mills Pvt Ltd', 3)),
+    });
+    assert.equal(dupRes.status, 409);
+    assert.equal(variantsStore[0].stock_packs, stockBefore + 3);
+    const supAfterDup = (await (await fetch(`${baseUrl}/api/suppliers`, { headers: { Cookie: adminACookie } })).json()) as {
+      suppliers: Array<{ id: string; closing_payable: number }>;
+    };
+    assert.equal(supAfterDup.suppliers.find((s) => s.id === SUPPLIER_A_ID)!.closing_payable, payableBeforeDup);
+
+    // 5. Same invoice_no for a DIFFERENT supplier succeeds
+    const otherSupRes = await fetch(`${baseUrl}/api/purchases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminACookie },
+      body: JSON.stringify(billPayload('JE/26-27/001', SUPPLIER_A2_ID, 'Tirupur Knitwear Co', 2)),
+    });
+    assert.equal(otherSupRes.status, 201);
+    assert.equal(variantsStore[0].stock_packs, stockBefore + 3 + 2);
+
+    // 6. Cancelling the first bill decrements stock_packs by the exact same 3 packs
+    const cancelRes = await fetch(`${baseUrl}/api/purchases/${body1.purchase.id}/cancel`, {
+      method: 'POST',
+      headers: { Cookie: adminACookie },
+    });
+    assert.equal(cancelRes.status, 200);
+    assert.equal(variantsStore[0].stock_packs, stockBefore + 2);
+
+    // 7. Re-posting the same (supplier, invoice_no) after cancellation succeeds
+    const repostRes = await fetch(`${baseUrl}/api/purchases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminACookie },
+      body: JSON.stringify(billPayload('JE/26-27/001', SUPPLIER_A_ID, 'Surat Textile Mills Pvt Ltd', 3)),
+    });
+    assert.equal(repostRes.status, 201);
+    assert.equal(variantsStore[0].stock_packs, stockBefore + 2 + 3);
   });
 });

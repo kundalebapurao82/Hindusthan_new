@@ -536,126 +536,214 @@ export async function getPurchaseDetail(tenantId: string, purchaseId: string) {
 
 export async function createPurchaseBill(tenantId: string, actorId: string, rawBody: unknown) {
   const parsed = purchaseCreateSchema.parse(rawBody);
+  const normalizedInvoiceNo = parsed.invoice_no.trim();
+  if (!normalizedInvoiceNo) {
+    throw new HttpError(400, 'Invoice number is required');
+  }
   const invDate = parseIstDateInput(parsed.invoice_date, false);
   const dueDate = parsed.due_date ? parseIstDateInput(parsed.due_date) : null;
 
-  const result = await prisma.$transaction(async (tx) => {
-    let supplierId: string | null = parsed.supplier_id ?? null;
-    let supplierName = parsed.supplier_name;
-    let supplierGstin = parsed.supplier_gstin;
-    let supplierState = parsed.supplier_state;
+  let result: {
+    invoice: { id: string; invoice_no: string; supplier_name: string; grand_total: Prisma.Decimal };
+    log: { id: string; details_json: unknown; timestamp: Date };
+    stockUpdated: boolean;
+    packsAdded: number;
+    supplierName: string;
+  };
 
-    if (supplierId) {
-      const sup = await tx.supplier.findFirst({
-        where: { id: supplierId, tenant_id: tenantId },
-      });
-      if (!sup) throw new HttpError(404, 'Selected supplier not found');
-      supplierName = sup.firm_name;
-      if (!supplierGstin) supplierGstin = sup.gstin;
-      if (!supplierState) supplierState = sup.state;
-    }
+  try {
+    result = await prisma.$transaction(async (tx) => {
+      let supplierId: string | null = parsed.supplier_id ?? null;
+      let supplierName = parsed.supplier_name.trim();
+      let supplierGstin = parsed.supplier_gstin;
+      let supplierState = parsed.supplier_state;
 
-    // Verify any linked inventory variants belong to this tenant
-    const variantIds = [
-      ...new Set(parsed.items.map((i) => i.variant_id).filter((id): id is string => Boolean(id))),
-    ];
-    if (variantIds.length > 0) {
-      const foundVariants = await tx.productVariant.findMany({
-        where: { tenant_id: tenantId, id: { in: variantIds } },
-        select: { id: true },
-      });
-      if (foundVariants.length !== variantIds.length) {
-        throw new HttpError(400, 'One or more linked inventory SKUs are invalid for this shop');
+      if (supplierId) {
+        const sup = await tx.supplier.findFirst({
+          where: { id: supplierId, tenant_id: tenantId },
+        });
+        if (!sup) throw new HttpError(404, 'Selected supplier not found');
+        supplierName = sup.firm_name;
+        if (!supplierGstin) supplierGstin = sup.gstin;
+        if (!supplierState) supplierState = sup.state;
       }
-    }
 
-    let stockUpdated = false;
-    if (parsed.status === 'POSTED' && parsed.sync_stock) {
-      for (const item of parsed.items) {
-        if (item.variant_id && item.packs > 0) {
-          await tx.productVariant.updateMany({
-            where: { id: item.variant_id, tenant_id: tenantId },
-            data: { stock_packs: { increment: item.packs } },
+      // Duplicate active bill check (same tenant + same supplier + same normalized invoice_no where status <> CANCELLED)
+      const duplicate = await tx.purchaseInvoice.findFirst({
+        where: {
+          tenant_id: tenantId,
+          status: { not: 'CANCELLED' },
+          invoice_no: { equals: normalizedInvoiceNo, mode: 'insensitive' },
+          ...(supplierId
+            ? { supplier_id: supplierId }
+            : {
+                supplier_id: null,
+                supplier_name: { equals: supplierName, mode: 'insensitive' },
+              }),
+        },
+        select: { id: true, invoice_no: true },
+      });
+      if (duplicate) {
+        throw new HttpError(
+          409,
+          `Purchase bill "${normalizedInvoiceNo}" for "${supplierName}" is already posted. Cancel the existing bill first if you need to re-post it.`
+        );
+      }
+
+      // Verify any linked inventory variants belong to this tenant & load pieces_per_pack + name
+      const variantIds = [
+        ...new Set(parsed.items.map((i) => i.variant_id).filter((id): id is string => Boolean(id))),
+      ];
+      const variantMeta = new Map<string, { pieces_per_pack: number; name: string }>();
+      if (variantIds.length > 0) {
+        const foundVariants = await tx.productVariant.findMany({
+          where: { tenant_id: tenantId, id: { in: variantIds } },
+          select: {
+            id: true,
+            product: { select: { pieces_per_pack: true, name: true } },
+          },
+        });
+        if (foundVariants.length !== variantIds.length) {
+          throw new HttpError(400, 'One or more linked inventory SKUs are invalid for this shop');
+        }
+        for (const fv of foundVariants) {
+          variantMeta.set(fv.id, {
+            pieces_per_pack: Math.max(1, fv.product.pieces_per_pack || 1),
+            name: fv.product.name,
           });
-          stockUpdated = true;
         }
       }
-    }
 
-    const invoice = await tx.purchaseInvoice.create({
-      data: {
-        tenant_id: tenantId,
-        supplier_id: supplierId,
-        supplier_name: supplierName,
-        supplier_gstin: supplierGstin,
-        supplier_state: supplierState,
-        invoice_no: parsed.invoice_no,
-        invoice_date: invDate,
-        due_date: dueDate,
-        tax_type: parsed.tax_type as TaxType,
-        subtotal: dec(parsed.subtotal),
-        discount_total: dec(parsed.discount_total),
-        charges_total: dec(parsed.charges_total),
-        cgst_amount: dec(parsed.cgst_amount),
-        sgst_amount: dec(parsed.sgst_amount),
-        igst_amount: dec(parsed.igst_amount),
-        round_off: dec(parsed.round_off),
-        grand_total: dec(parsed.grand_total),
-        itc_eligible: parsed.itc_eligible,
-        stock_synced: stockUpdated,
-        source_file_type: parsed.source_file_type ?? 'MANUAL',
-        source_file_name: parsed.source_file_name ?? null,
-        raw_parsed_json:
-          parsed.raw_parsed_json !== undefined && parsed.raw_parsed_json !== null
-            ? (parsed.raw_parsed_json as Prisma.InputJsonValue)
-            : Prisma.DbNull,
-        notes: parsed.notes ?? null,
-        status: parsed.status,
-        created_by: actorId,
-        items: {
-          create: parsed.items.map((it) => ({
-            tenant_id: tenantId,
-            variant_id: it.variant_id ?? null,
-            product_name: it.product_name,
-            item_style: it.item_style,
-            hsn_code: it.hsn_code,
-            color: it.color,
-            size_label: it.size_label,
-            packs: it.packs,
-            pieces_per_pack: it.pieces_per_pack,
-            qty_pcs: it.qty_pcs,
-            rate: dec(it.rate),
-            discount_amount: dec(it.discount_amount),
-            taxable_amount: dec(it.taxable_amount),
-            gst_pct: dec(it.gst_pct),
-            cgst_amount: dec(it.cgst_amount),
-            sgst_amount: dec(it.sgst_amount),
-            igst_amount: dec(it.igst_amount),
-            line_total: dec(it.line_total),
-          })),
-        },
-      },
-      include: { items: true },
-    });
+      // Resolve effective packs & pieces_per_pack BEFORE persisting & syncing stock
+      const resolvedItems = parsed.items.map((item) => {
+        const vInfo = item.variant_id ? variantMeta.get(item.variant_id) : undefined;
+        const effectivePiecesPerPack =
+          vInfo?.pieces_per_pack ?? (item.pieces_per_pack > 0 ? item.pieces_per_pack : 1);
+        const effectivePacks =
+          item.packs > 0
+            ? item.packs
+            : item.variant_id && item.qty_pcs > 0
+              ? Math.floor(item.qty_pcs / effectivePiecesPerPack)
+              : 0;
+        return {
+          ...item,
+          effectivePiecesPerPack,
+          effectivePacks,
+          variantProductName: vInfo?.name ?? item.product_name,
+        };
+      });
 
-    const log = await tx.activityLog.create({
-      data: {
-        tenant_id: tenantId,
-        actor_id: actorId,
-        action_type: 'CREATE_PURCHASE_INVOICE',
-        entity_type: 'PURCHASE_INVOICE',
-        entity_id: invoice.id,
-        details_json: {
-          invoice_no: invoice.invoice_no,
-          supplier_name: invoice.supplier_name,
-          grand_total: Number(invoice.grand_total),
+      let stockUpdated = false;
+      let packsAdded = 0;
+      if (parsed.status === 'POSTED' && parsed.sync_stock) {
+        for (const item of resolvedItems) {
+          if (item.variant_id) {
+            if (item.effectivePacks <= 0) {
+              throw new HttpError(
+                400,
+                `Linked SKU "${item.variantProductName}" has 0 packs (check Packs / Qty Pcs vs ${item.effectivePiecesPerPack} pcs/pack) before posting with stock sync enabled.`
+              );
+            }
+            await tx.productVariant.updateMany({
+              where: { id: item.variant_id, tenant_id: tenantId },
+              data: { stock_packs: { increment: item.effectivePacks } },
+            });
+            stockUpdated = true;
+            packsAdded += item.effectivePacks;
+          }
+        }
+      }
+
+      const invoice = await tx.purchaseInvoice.create({
+        data: {
+          tenant_id: tenantId,
+          supplier_id: supplierId,
+          supplier_name: supplierName,
+          supplier_gstin: supplierGstin,
+          supplier_state: supplierState,
+          invoice_no: normalizedInvoiceNo,
+          invoice_date: invDate,
+          due_date: dueDate,
+          tax_type: parsed.tax_type as TaxType,
+          subtotal: dec(parsed.subtotal),
+          discount_total: dec(parsed.discount_total),
+          charges_total: dec(parsed.charges_total),
+          cgst_amount: dec(parsed.cgst_amount),
+          sgst_amount: dec(parsed.sgst_amount),
+          igst_amount: dec(parsed.igst_amount),
+          round_off: dec(parsed.round_off),
+          grand_total: dec(parsed.grand_total),
+          itc_eligible: parsed.itc_eligible,
           stock_synced: stockUpdated,
+          source_file_type: parsed.source_file_type ?? 'MANUAL',
+          source_file_name: parsed.source_file_name ?? null,
+          raw_parsed_json:
+            parsed.raw_parsed_json !== undefined && parsed.raw_parsed_json !== null
+              ? (parsed.raw_parsed_json as Prisma.InputJsonValue)
+              : Prisma.DbNull,
+          notes: parsed.notes ?? null,
+          status: parsed.status,
+          created_by: actorId,
+          items: {
+            create: resolvedItems.map((it) => ({
+              tenant_id: tenantId,
+              variant_id: it.variant_id ?? null,
+              product_name: it.product_name,
+              item_style: it.item_style,
+              hsn_code: it.hsn_code,
+              color: it.color,
+              size_label: it.size_label,
+              packs: it.effectivePacks,
+              pieces_per_pack: it.effectivePiecesPerPack,
+              qty_pcs: it.qty_pcs,
+              rate: dec(it.rate),
+              discount_amount: dec(it.discount_amount),
+              taxable_amount: dec(it.taxable_amount),
+              gst_pct: dec(it.gst_pct),
+              cgst_amount: dec(it.cgst_amount),
+              sgst_amount: dec(it.sgst_amount),
+              igst_amount: dec(it.igst_amount),
+              line_total: dec(it.line_total),
+            })),
+          },
         },
-      },
-    });
+        include: { items: true },
+      });
 
-    return { invoice, log, stockUpdated };
-  });
+      const log = await tx.activityLog.create({
+        data: {
+          tenant_id: tenantId,
+          actor_id: actorId,
+          action_type: 'CREATE_PURCHASE_INVOICE',
+          entity_type: 'PURCHASE_INVOICE',
+          entity_id: invoice.id,
+          details_json: {
+            invoice_no: invoice.invoice_no,
+            supplier_name: invoice.supplier_name,
+            grand_total: Number(invoice.grand_total),
+            stock_synced: stockUpdated,
+            packs_added: packsAdded,
+          },
+        },
+      });
+
+      return { invoice, log, stockUpdated, packsAdded, supplierName };
+    });
+  } catch (err) {
+    const e = err as { code?: string; meta?: { code?: string }; message?: string } | null;
+    if (
+      e?.code === 'P2002' ||
+      e?.code === '23505' ||
+      e?.meta?.code === '23505' ||
+      (typeof e?.message === 'string' && e.message.includes('purchase_invoices_unique_active_bill_idx'))
+    ) {
+      throw new HttpError(
+        409,
+        `Purchase bill "${normalizedInvoiceNo}" for "${parsed.supplier_name.trim()}" is already posted. Cancel the existing bill first if you need to re-post it.`
+      );
+    }
+    throw err;
+  }
 
   emitAuditCreated(tenantId, {
     id: result.log.id,
@@ -670,7 +758,11 @@ export async function createPurchaseBill(tenantId: string, actorId: string, rawB
     emitInventoryUpdated(tenantId);
   }
 
-  return getPurchaseDetail(tenantId, result.invoice.id);
+  const detail = await getPurchaseDetail(tenantId, result.invoice.id);
+  return {
+    ...detail,
+    packs_added: result.packsAdded,
+  };
 }
 
 export async function cancelPurchaseBill(tenantId: string, purchaseId: string, actorId: string) {

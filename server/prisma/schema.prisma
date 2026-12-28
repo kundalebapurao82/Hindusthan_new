@@ -711,6 +711,8 @@ model PurchaseInvoice {
   @@index([invoice_no])
   @@index([supplier_name])
   @@index([invoice_date])
+  // Partial unique index `purchase_invoices_unique_active_bill_idx` enforced via SQL migration
+  // on (tenant_id, COALESCE(supplier_id, LOWER(TRIM(supplier_name))), UPPER(TRIM(invoice_no))) WHERE status <> 'CANCELLED'.
   @@map("purchase_invoices")
 }
 
