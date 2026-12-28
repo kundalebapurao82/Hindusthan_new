@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useBackClose } from '../hooks/useBackClose';
 import {
   ArrowRight,
   BarChart3,
@@ -114,7 +115,7 @@ export function GoToCommandPalette({
       section: 'Direct Reports',
       label: r.label,
       subtitle: r.subtitle,
-      to: `${prefix}/accounting?openReport=${encodeURIComponent(r.key)}`,
+      to: `${prefix}/accounting/report/${encodeURIComponent(r.key)}`,
       anyOf: ['accounting.export'],
     }));
 
@@ -148,6 +149,8 @@ export function GoToCommandPalette({
     el?.scrollIntoView({ block: 'nearest' });
   }, [activeIdx, open]);
 
+  useBackClose(open, onClose);
+
   if (!open) return null;
 
   const commit = (item: GoToItem) => {
@@ -157,7 +160,7 @@ export function GoToCommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-[90] bg-slate-900/55 backdrop-blur-[1px] flex items-start justify-center pt-[10vh] p-3"
+      className="fixed inset-0 z-[90] bg-[#F1F5F9] flex items-start justify-center pt-[10vh] p-3"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -296,11 +299,13 @@ export function KeyboardShortcutsModal({
   open: boolean;
   onClose: () => void;
 }) {
+  useBackClose(open, onClose);
+
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[95] bg-slate-900/55 flex items-center justify-center p-3"
+      className="fixed inset-0 z-[95] bg-[#F1F5F9] flex items-center justify-center p-3"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

@@ -562,7 +562,7 @@ export function OrderDetailModal({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-2 sm:p-4"
         onClick={onClose}
       >
         <div
@@ -910,7 +910,7 @@ export function OrderDetailModal({
       {/* Add Product / Item Picker Sub-Modal */}
       {addItemOpen && (
         <div
-          className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-2 sm:p-4"
+          className="fixed inset-0 z-[60] bg-[#F1F5F9] flex items-center justify-center p-2 sm:p-4"
           onClick={() => setAddItemOpen(false)}
         >
           <div

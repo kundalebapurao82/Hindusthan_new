@@ -303,7 +303,7 @@ export function DebitNotesPage() {
       {/* Create Debit Note Modal */}
       {formOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-3"
           onClick={() => setFormOpen(false)}
         >
           <div

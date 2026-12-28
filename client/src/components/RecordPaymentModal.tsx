@@ -127,7 +127,7 @@ export function RecordPaymentModal({ invoice, onClose }: { invoice: { id: string
   const valid = amount.trim() !== '' && Number.isFinite(amt) && amt > 0 && (!b || amt <= b.balance + 0.001);
 
   return (
-    <div className="fixed inset-0 z-[62] bg-slate-900/60 flex items-center justify-center p-3" onClick={onClose} role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-[62] bg-[#F1F5F9] flex items-center justify-center p-3" onClick={onClose} role="dialog" aria-modal="true">
       <div className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[90dvh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <div className="px-4 py-3 bg-navy text-white flex items-center justify-between rounded-t-xl">
           <h3 className="text-sm font-bold">Payments — Invoice {invoice.invoice_no}</h3>

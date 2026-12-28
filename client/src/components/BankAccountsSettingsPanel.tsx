@@ -329,7 +329,7 @@ export function BankAccountsSettingsPanel() {
 
       {modalOpen && (
         <div
-          className="fixed inset-0 z-[70] bg-slate-900/55 flex items-center justify-center p-3"
+          className="fixed inset-0 z-[70] bg-[#F1F5F9] flex items-center justify-center p-3"
           onClick={() => setModalOpen(false)}
           role="dialog"
           aria-modal="true"

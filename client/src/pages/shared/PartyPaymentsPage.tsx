@@ -1021,7 +1021,7 @@ export function PartyPaymentsPage() {
       {/* + Receive Payment Modal (3-Second Counter Flow) */}
       {receiveOpen && (
         <div
-          className="fixed inset-0 z-[65] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3"
+          className="fixed inset-0 z-[65] bg-[#F1F5F9] flex items-center justify-center p-3"
           onClick={closeReceiveModal}
           role="dialog"
           aria-modal="true"
@@ -1319,7 +1319,7 @@ export function PartyPaymentsPage() {
       {/* Admin Delete / Reverse Confirmation Modal */}
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3"
+          className="fixed inset-0 z-[70] bg-[#F1F5F9] flex items-center justify-center p-3"
           onClick={() => setDeleteTarget(null)}
           role="dialog"
           aria-modal="true"

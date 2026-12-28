@@ -274,7 +274,7 @@ function CreditNoteDetailModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[63] bg-slate-900/60 flex items-center justify-center p-2 sm:p-4" onClick={close} role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-[63] bg-[#F1F5F9] flex items-center justify-center p-2 sm:p-4" onClick={close} role="dialog" aria-modal="true">
       <div className="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[92dvh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
         <div className="px-4 py-3 bg-navy text-white flex items-center justify-between gap-2">
           <h2 className="text-sm sm:text-base font-bold truncate">Credit Note {n ? `— ${n.credit_note_no}` : ''}</h2>

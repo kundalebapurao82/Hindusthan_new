@@ -20,6 +20,7 @@ import { PlatformTenantsPage } from './pages/platform/PlatformTenantsPage';
 import { GraphReportsPage } from './pages/reports/GraphReportsPage';
 import { SalesReportsPage } from './pages/reports/SalesReportsPage';
 import { AccountingReportsPage } from './pages/shared/AccountingReportsPage';
+import { AccountingReportDetailPage } from './pages/shared/AccountingReportDetailPage';
 import { CreateOrderPage } from './pages/shared/CreateOrderPage';
 import { CreditNotesPage } from './pages/shared/CreditNotesPage';
 import { DebitNotesPage } from './pages/shared/DebitNotesPage';
@@ -117,6 +118,7 @@ function AppRoutes() {
         <Route path="reports/sales" element={guard(['reports.sales'], <SalesReportsPage />)} />
         <Route path="reports/graphs" element={guard(['reports.graphs'], <GraphReportsPage />)} />
         <Route path="accounting" element={guard(['accounting.export'], <AccountingReportsPage />)} />
+        <Route path="accounting/report/:reportKey" element={guard(['accounting.export'], <AccountingReportDetailPage />)} />
         <Route
           path="settings"
           element={guard(['settings.business', 'settings.gst', 'backups.manage'], <AdminSettingsPage />)}
@@ -152,6 +154,7 @@ function AppRoutes() {
         <Route path="reports/sales" element={guard(['reports.sales'], <SalesReportsPage />)} />
         <Route path="reports/graphs" element={guard(['reports.graphs'], <GraphReportsPage />)} />
         <Route path="accounting" element={guard(['accounting.export'], <AccountingReportsPage />)} />
+        <Route path="accounting/report/:reportKey" element={guard(['accounting.export'], <AccountingReportDetailPage />)} />
         <Route path="inventory" element={guard(['inventory.view'], <WorkerInventoryPage />)} />
       </Route>
 

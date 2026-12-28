@@ -975,7 +975,7 @@ export function AdminAccountsPage() {
       {/* Add / Edit Party Modal (2-child single scroll) */}
       {partyModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-2 sm:p-4"
           onClick={() => setPartyModalOpen(false)}
         >
           <div
@@ -1216,7 +1216,7 @@ export function AdminAccountsPage() {
 
       {/* Delete Party Confirmation */}
       {deletePartyTarget && (
-        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-[#F1F5F9] flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-xl max-w-sm w-full p-5 shadow-lg space-y-3">
             <div>
               <h3 className="font-bold text-navy">Delete Party?</h3>
@@ -1257,7 +1257,7 @@ export function AdminAccountsPage() {
 
       {/* Staff Reset Password Modal */}
       {resetTarget && (
-        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-[#F1F5F9] flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-xl max-w-sm w-full p-5 shadow-lg">
             <h3 className="font-bold text-navy">Reset Password for {resetTarget.username}</h3>
             <p className="text-xs text-slate-600 mt-1">Revokes active sessions immediately.</p>
@@ -1294,7 +1294,7 @@ export function AdminAccountsPage() {
 
       {/* Staff Delete Confirmation */}
       {deleteTarget && (
-        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-[#F1F5F9] flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-xl max-w-sm w-full p-5 shadow-lg space-y-3">
             <div>
               <h3 className="font-bold text-navy">Delete Staff Account?</h3>

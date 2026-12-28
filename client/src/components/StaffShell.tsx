@@ -164,7 +164,7 @@ export function StaffShell({ homeTo, navItems: allNavItems }: StaffShellProps) {
         {mobileOpen && (
           <div className="fixed inset-0 z-40 lg:hidden flex">
             <div
-              className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
+              className="fixed inset-0 bg-[#F1F5F9]"
               onClick={() => setMobileOpen(false)}
             />
             <aside className="relative z-50 w-72 max-w-[82vw] bg-white h-full shadow-2xl border-r border-slate-200 flex flex-col">

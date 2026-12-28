@@ -265,7 +265,7 @@ export function AdminStockUpdatePage() {
       {/* Update Stock Modal */}
       {activeProductId && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-[#F1F5F9] flex items-center justify-center p-3 sm:p-4"
           onClick={() => setActiveProductId(null)}
           role="dialog"
           aria-modal="true"

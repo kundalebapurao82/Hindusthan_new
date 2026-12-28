@@ -11,6 +11,11 @@ let idCounter = 0;
 let suppressedPopCount = 0;
 let listenerAttached = false;
 
+function syncBodyScrollLock() {
+  if (typeof document === 'undefined') return;
+  document.body.style.overflow = modalStack.length > 0 ? 'hidden' : '';
+}
+
 function handleGlobalPopState() {
   if (suppressedPopCount > 0) {
     suppressedPopCount -= 1;
@@ -48,6 +53,7 @@ export function useBackClose(isOpen: boolean, onClose: () => void) {
     };
 
     modalStack.push(entry);
+    syncBodyScrollLock();
     window.history.pushState(
       { ...(window.history.state ?? {}), __hbModal: id },
       ''
@@ -56,6 +62,7 @@ export function useBackClose(isOpen: boolean, onClose: () => void) {
     return () => {
       if (closedViaPop.has(id)) {
         closedViaPop.delete(id);
+        syncBodyScrollLock();
         return;
       }
 
@@ -63,6 +70,7 @@ export function useBackClose(isOpen: boolean, onClose: () => void) {
       if (idx !== -1) {
         modalStack.splice(idx, 1);
       }
+      syncBodyScrollLock();
 
       // Only rewind synthetic state if it is still the top history entry
       // (so route navigation closing a drawer/modal is never undone).

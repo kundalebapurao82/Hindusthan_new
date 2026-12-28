@@ -125,7 +125,7 @@ export function ImageGalleryModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950 flex items-center justify-center p-2 sm:p-4"
       onClick={onClose}
     >
       <div

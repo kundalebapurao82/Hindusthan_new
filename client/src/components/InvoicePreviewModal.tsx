@@ -239,7 +239,7 @@ export function InvoicePreviewModal({ invoiceId, onClose }: InvoicePreviewModalP
 
   return (
     <div
-      className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-[60] bg-[#F1F5F9] flex items-center justify-center p-2 sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

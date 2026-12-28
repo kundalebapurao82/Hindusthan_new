@@ -83,7 +83,7 @@ export function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-2 sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

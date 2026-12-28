@@ -352,7 +352,7 @@ export function SuppliersPage() {
       {/* Add/Edit Supplier Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-3"
           onClick={() => setModalOpen(false)}
         >
           <div
@@ -497,7 +497,7 @@ export function SuppliersPage() {
       {/* Supplier Payment Modal */}
       {payTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-3"
           onClick={() => setPayTarget(null)}
         >
           <div

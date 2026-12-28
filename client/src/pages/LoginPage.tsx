@@ -610,7 +610,7 @@ export function LoginPage() {
       {/* Sign-In Modal */}
       {loginModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-4"
           onClick={() => setLoginModalOpen(false)}
         >
           <div
@@ -743,7 +743,7 @@ export function LoginPage() {
       {/* Shop Registration Modal */}
       {registerModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-4 overflow-y-auto"
           onClick={() => setRegisterModalOpen(false)}
         >
           <div
@@ -993,7 +993,7 @@ export function LoginPage() {
       {/* Complete Your Shop Details Modal (First-Time Google Sign-In) */}
       {googleSetupOpen && googleProfile && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-4 overflow-y-auto"
           onClick={() => setGoogleSetupOpen(false)}
         >
           <div

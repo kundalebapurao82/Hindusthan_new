@@ -1290,7 +1290,7 @@ export function MasterPendingPanel({
       {/* Click-to-Inspect Cell Breakdown Modal */}
       {inspectedCell && (
         <div
-          className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3"
+          className="fixed inset-0 z-[70] bg-[#F1F5F9] flex items-center justify-center p-3"
           onClick={() => setInspectedCell(null)}
           role="dialog"
           aria-modal="true"

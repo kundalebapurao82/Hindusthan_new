@@ -1122,7 +1122,7 @@ export function PurchasesPage() {
       {/* Quick Create Supplier Modal */}
       {quickSupOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-3"
           onClick={() => setQuickSupOpen(false)}
         >
           <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
@@ -1192,7 +1192,7 @@ export function PurchasesPage() {
       {/* Purchase Detail Modal */}
       {detailId && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-3"
           onClick={() => setDetailId(null)}
         >
           <div
@@ -1280,7 +1280,7 @@ export function PurchasesPage() {
       {/* Pay Against Purchase Bill Modal */}
       {payBill && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-3"
           onClick={() => setPayBill(null)}
         >
           <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>

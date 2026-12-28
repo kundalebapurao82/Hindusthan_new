@@ -247,7 +247,7 @@ export function ProductFormModal({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+        className="fixed inset-0 z-50 bg-[#F1F5F9] flex items-end sm:items-center justify-center sm:p-4"
         onClick={onClose}
         role="dialog"
         aria-modal="true"

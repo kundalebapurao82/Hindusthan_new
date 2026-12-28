@@ -301,7 +301,7 @@ export function CustomDatePicker({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[80] bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-3"
+            className="fixed inset-0 z-[80] bg-[#F1F5F9]] flex items-center justify-center p-3"
             onClick={(e) => {
               e.stopPropagation();
               setOpen(false);

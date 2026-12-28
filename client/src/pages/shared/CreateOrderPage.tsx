@@ -627,7 +627,7 @@ export function CreateOrderPage() {
       {/* Variant Picker Modal */}
       {activeProduct && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-2 sm:p-4"
+          className="fixed inset-0 z-50 bg-[#F1F5F9] flex items-center justify-center p-2 sm:p-4"
           onClick={() => setActiveProduct(null)}
         >
           <div
