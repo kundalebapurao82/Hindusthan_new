@@ -57,6 +57,14 @@ interface ReviewLine {
   gst_pct: number;
 }
 
+interface DuplicateBillInfo {
+  id: string;
+  invoice_no: string;
+  invoice_date: string;
+  grand_total: number;
+  supplier_name: string;
+}
+
 interface ParsedBillResponse {
   parsed: {
     source_file_type: 'PT' | 'PDF' | 'IMAGE' | 'EXCEL';
@@ -73,6 +81,7 @@ interface ParsedBillResponse {
     grand_total: number;
     raw_text: string;
     warnings: string[];
+    duplicate_bill?: DuplicateBillInfo | null;
     items: Array<{
       product_name: string;
       item_style: string;
@@ -119,13 +128,16 @@ interface PurchaseDetail extends PurchaseRow {
   charges_total: number;
   round_off: number;
   notes: string | null;
+  packs_added?: number;
   items: Array<{
     id: string;
+    variant_id?: string | null;
     product_name: string;
     hsn_code: string;
     color: string;
     size_label: string;
     packs: number;
+    pieces_per_pack?: number;
     qty_pcs: number;
     rate: number;
     taxable_amount: number;
@@ -194,6 +206,11 @@ export function PurchasesPage() {
   const [notes, setNotes] = useState<string>('');
   const [lines, setLines] = useState<ReviewLine[]>([newBlankLine()]);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [detectedDuplicate, setDetectedDuplicate] = useState<{
+    bill: DuplicateBillInfo;
+    invoiceNoKey: string;
+    supplierKey: string;
+  } | null>(null);
 
   // Quick Create Supplier inside Review
   const [quickSupOpen, setQuickSupOpen] = useState(false);
@@ -305,23 +322,42 @@ export function PurchasesPage() {
       setItcEligible(true);
       setSyncStock(true);
       setSaveError(null);
+      if (p.duplicate_bill) {
+        setDetectedDuplicate({
+          bill: p.duplicate_bill,
+          invoiceNoKey: (p.invoice_no || '').trim().toUpperCase(),
+          supplierKey: (p.matched_supplier_id || (p.supplier_name || '').trim().toLowerCase()),
+        });
+      } else {
+        setDetectedDuplicate(null);
+      }
       setLines(
         p.items.length > 0
-          ? p.items.map((it, idx) => ({
-              key: `parsed-${Date.now()}-${idx}`,
-              variant_id: it.suggested_variant_id ?? '',
-              product_name: it.product_name,
-              item_style: it.item_style,
-              hsn_code: it.hsn_code,
-              color: it.color,
-              size_label: it.size_label,
-              packs: it.packs,
-              pieces_per_pack: it.pieces_per_pack || 1,
-              qty_pcs: it.qty_pcs || 1,
-              rate: it.rate,
-              discount_amount: it.discount_amount || 0,
-              gst_pct: it.gst_pct,
-            }))
+          ? p.items.map((it, idx) => {
+              const ppp = Math.max(1, Number(it.pieces_per_pack) || 1);
+              const qty = Number(it.qty_pcs) || 1;
+              const autoPacks =
+                Number(it.packs) > 0
+                  ? Number(it.packs)
+                  : qty > 0 && ppp > 0
+                    ? Math.floor(qty / ppp)
+                    : 0;
+              return {
+                key: `parsed-${Date.now()}-${idx}`,
+                variant_id: it.suggested_variant_id ?? '',
+                product_name: it.product_name,
+                item_style: it.item_style,
+                hsn_code: it.hsn_code,
+                color: it.color,
+                size_label: it.size_label,
+                packs: autoPacks,
+                pieces_per_pack: ppp,
+                qty_pcs: qty,
+                rate: it.rate,
+                discount_amount: it.discount_amount || 0,
+                gst_pct: it.gst_pct,
+              };
+            })
           : [newBlankLine()]
       );
       setEditorOpen(true);
@@ -352,6 +388,7 @@ export function PurchasesPage() {
     setSyncStock(true);
     setNotes('');
     setSaveError(null);
+    setDetectedDuplicate(null);
     setLines([newBlankLine()]);
     setEditorOpen(true);
   };
@@ -427,16 +464,39 @@ export function PurchasesPage() {
       }),
     onSuccess: (res) => {
       setSaveError(null);
+      setDetectedDuplicate(null);
       setEditorOpen(false);
+      const totalPacksAdded =
+        typeof res.purchase.packs_added === 'number'
+          ? res.purchase.packs_added
+          : res.purchase.items.reduce((s, it) => s + (it.variant_id ? Number(it.packs) || 0 : 0), 0);
       setBannerMsg({
         type: 'ok',
-        text: `Purchase bill ${res.purchase.invoice_no} saved${
-          res.purchase.stock_synced ? ' and inventory stock updated!' : '.'
-        }`,
+        text: res.purchase.stock_synced
+          ? `Bill ${res.purchase.invoice_no} posted — +${totalPacksAdded} pack${
+              totalPacksAdded === 1 ? '' : 's'
+            } added to inventory stock.`
+          : `Purchase bill ${res.purchase.invoice_no} posted.`,
       });
-      void queryClient.invalidateQueries({ queryKey: ['purchases'] });
-      void queryClient.invalidateQueries({ queryKey: ['suppliers'] });
-      void queryClient.invalidateQueries({ queryKey: ['accounting-overview'] });
+      for (const key of [
+        ['purchases'],
+        ['suppliers'],
+        ['purchase-variants'],
+        ['inventory'],
+        ['admin-inventory'],
+        ['worker-inventory'],
+        ['companies'],
+        ['company-products'],
+        ['products'],
+        ['variants'],
+        ['stock-products'],
+        ['stock-product-detail'],
+        ['catalog-products'],
+        ['accounting-overview'],
+        ['dashboard-summary'],
+      ]) {
+        void queryClient.invalidateQueries({ queryKey: key });
+      }
     },
     onError: (err) => setSaveError(err instanceof ApiError ? err.message : 'Unable to save purchase bill'),
   });
@@ -444,12 +504,37 @@ export function PurchasesPage() {
   const cancelMutation = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/purchases/${id}/cancel`, { method: 'POST' }),
     onSuccess: () => {
-      setBannerMsg({ type: 'ok', text: 'Purchase bill cancelled.' });
+      setBannerMsg({ type: 'ok', text: 'Purchase bill cancelled and linked stock reversed.' });
       setDetailId(null);
-      void queryClient.invalidateQueries({ queryKey: ['purchases'] });
-      void queryClient.invalidateQueries({ queryKey: ['suppliers'] });
+      for (const key of [
+        ['purchases'],
+        ['suppliers'],
+        ['purchase-variants'],
+        ['inventory'],
+        ['admin-inventory'],
+        ['worker-inventory'],
+        ['companies'],
+        ['company-products'],
+        ['products'],
+        ['variants'],
+        ['stock-products'],
+        ['stock-product-detail'],
+        ['catalog-products'],
+        ['accounting-overview'],
+        ['dashboard-summary'],
+      ]) {
+        void queryClient.invalidateQueries({ queryKey: key });
+      }
     },
   });
+
+  const currentSupplierKey = supplierId || supplierName.trim().toLowerCase();
+  const activeDuplicateBill =
+    detectedDuplicate &&
+    invoiceNo.trim().toUpperCase() === detectedDuplicate.invoiceNoKey &&
+    currentSupplierKey === detectedDuplicate.supplierKey
+      ? detectedDuplicate.bill
+      : null;
 
   const payBillMutation = useMutation({
     mutationFn: () => {
@@ -605,6 +690,27 @@ export function PurchasesPage() {
               </button>
             </div>
           </div>
+
+          {activeDuplicateBill && (
+            <div className="rounded-xl bg-red-50 border border-red-300 px-4 py-3 text-xs text-red-900 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span>
+                  Bill <strong>{activeDuplicateBill.invoice_no}</strong> for{' '}
+                  <strong>{activeDuplicateBill.supplier_name}</strong> was already posted on{' '}
+                  <strong>{activeDuplicateBill.invoice_date}</strong> (
+                  <strong>{fmtInr(activeDuplicateBill.grand_total)}</strong>). Duplicate posting is blocked.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailId(activeDuplicateBill.id)}
+                className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white font-semibold shrink-0"
+              >
+                View Existing Bill
+              </button>
+            </div>
+          )}
 
           {parseWarnings.length > 0 && (
             <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900 space-y-1">
@@ -782,18 +888,30 @@ export function PurchasesPage() {
                         onChange={(e) => {
                           const vid = e.target.value;
                           const v = variants.find((x) => x.id === vid);
-                          updateLine(l.key, {
-                            variant_id: vid,
-                            ...(v
-                              ? {
-                                  hsn_code: l.hsn_code || v.hsn_code,
-                                  color: l.color || v.color,
-                                  size_label: l.size_label || v.size_label,
-                                  pieces_per_pack: v.pieces_per_pack,
-                                  qty_pcs: l.packs > 0 ? l.packs * v.pieces_per_pack : l.qty_pcs,
-                                }
-                              : {}),
-                          });
+                          if (v) {
+                            const ppp = Math.max(1, v.pieces_per_pack || 1);
+                            const nextPacks =
+                              l.qty_pcs > 0
+                                ? Math.floor(l.qty_pcs / ppp)
+                                : l.packs;
+                            const nextQty =
+                              l.qty_pcs > 0
+                                ? l.qty_pcs
+                                : nextPacks > 0
+                                  ? nextPacks * ppp
+                                  : 0;
+                            updateLine(l.key, {
+                              variant_id: vid,
+                              hsn_code: l.hsn_code || v.hsn_code,
+                              color: l.color || v.color,
+                              size_label: l.size_label || v.size_label,
+                              pieces_per_pack: ppp,
+                              packs: nextPacks,
+                              qty_pcs: nextQty,
+                            });
+                          } else {
+                            updateLine(l.key, { variant_id: vid });
+                          }
                         }}
                         className="w-44 px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
                       >
@@ -819,26 +937,37 @@ export function PurchasesPage() {
                         value={l.packs}
                         onChange={(e) => {
                           const packs = Math.max(0, Number(e.target.value) || 0);
+                          const ppp = Math.max(1, l.pieces_per_pack || 1);
                           updateLine(l.key, {
                             packs,
-                            ...(l.variant_id && packs > 0
-                              ? { qty_pcs: packs * l.pieces_per_pack }
-                              : {}),
+                            qty_pcs: packs * ppp,
                           });
                         }}
                         className="w-14 px-2 py-1.5 border border-slate-300 rounded-lg text-right tabular-nums"
                       />
                     </td>
                     <td className="p-2">
-                      <input
-                        type="number"
-                        min={1}
-                        value={l.qty_pcs}
-                        onChange={(e) =>
-                          updateLine(l.key, { qty_pcs: Math.max(1, Number(e.target.value) || 1) })
-                        }
-                        className="w-16 px-2 py-1.5 border border-slate-300 rounded-lg text-right tabular-nums"
-                      />
+                      <div>
+                        <input
+                          type="number"
+                          min={1}
+                          value={l.qty_pcs}
+                          onChange={(e) => {
+                            const qty = Math.max(0, Number(e.target.value) || 0);
+                            const ppp = Math.max(1, l.pieces_per_pack || 1);
+                            updateLine(l.key, {
+                              qty_pcs: qty,
+                              packs: Math.floor(qty / ppp),
+                            });
+                          }}
+                          className="w-16 px-2 py-1.5 border border-slate-300 rounded-lg text-right tabular-nums"
+                        />
+                        {l.variant_id && l.pieces_per_pack > 1 && l.qty_pcs > 0 && l.qty_pcs % l.pieces_per_pack !== 0 && (
+                          <div className="text-[10px] text-amber-700 font-semibold mt-0.5 leading-tight whitespace-nowrap">
+                            ÷{l.pieces_per_pack} rem {l.qty_pcs % l.pieces_per_pack}
+                          </div>
+                        )}
+                      </div>
                     </td>
                     <td className="p-2">
                       <input
@@ -977,7 +1106,12 @@ export function PurchasesPage() {
               </button>
               <button
                 type="button"
-                disabled={savePurchaseMutation.isPending || !supplierName.trim() || !invoiceNo.trim()}
+                disabled={
+                  savePurchaseMutation.isPending ||
+                  Boolean(activeDuplicateBill) ||
+                  !supplierName.trim() ||
+                  !invoiceNo.trim()
+                }
                 onClick={() => savePurchaseMutation.mutate()}
                 className="px-5 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold shadow-xs"
               >
@@ -1200,9 +1334,27 @@ export function PurchasesPage() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between px-5 py-3.5 bg-[#1E3A5F] text-white">
-              <h3 className="font-bold text-sm">
-                Purchase Bill {detailQuery.data?.purchase.invoice_no ?? ''}
-              </h3>
+              <div className="flex items-center gap-2.5">
+                <h3 className="font-bold text-sm">
+                  Purchase Bill {detailQuery.data?.purchase.invoice_no ?? ''}
+                </h3>
+                {detailQuery.data && (
+                  detailQuery.data.purchase.stock_synced ? (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-300/40 text-emerald-100 text-[10px] font-bold">
+                      Stock Synced (+
+                      {detailQuery.data.purchase.items.reduce(
+                        (s, it) => s + (it.variant_id ? Number(it.packs) || 0 : 0),
+                        0
+                      )}{' '}
+                      packs)
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-white/15 text-slate-200 text-[10px] font-semibold">
+                      Not Synced
+                    </span>
+                  )
+                )}
+              </div>
               <button type="button" onClick={() => setDetailId(null)} className="p-1">
                 <X className="w-4 h-4" />
               </button>
@@ -1237,6 +1389,7 @@ export function PurchasesPage() {
                       <tr>
                         <th className="text-left px-3 py-2">Item</th>
                         <th className="text-left px-3 py-2">HSN</th>
+                        <th className="text-right px-3 py-2">Packs</th>
                         <th className="text-right px-3 py-2">Qty Pcs</th>
                         <th className="text-right px-3 py-2">Rate</th>
                         <th className="text-right px-3 py-2">GST %</th>
@@ -1248,6 +1401,7 @@ export function PurchasesPage() {
                         <tr key={it.id}>
                           <td className="px-3 py-2 font-medium">{it.product_name}</td>
                           <td className="px-3 py-2 font-mono">{it.hsn_code || '—'}</td>
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums">{it.packs}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{it.qty_pcs}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{fmtInr(it.rate)}</td>
                           <td className="px-3 py-2 text-right tabular-nums">{it.gst_pct}%</td>

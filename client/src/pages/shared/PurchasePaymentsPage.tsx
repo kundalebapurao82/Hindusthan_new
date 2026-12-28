@@ -3,21 +3,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   CheckCircle2,
-  Download,
   History,
   IndianRupee,
   Landmark,
   Plus,
-  RotateCcw,
-  Trash2,
-  TrendingUp,
-  Users,
-  Wallet,
   X,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { BankAccountDto } from '../../components/BankAccountsSettingsPanel';
-import { CustomDatePicker } from '../../components/ui/CustomDatePicker';
 import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { CustomSelect } from '../../components/ui/CustomSelect';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -25,9 +18,7 @@ import { TableRowsSkeleton } from '../../components/ui/Skeleton';
 import { useBackClose } from '../../hooks/useBackClose';
 import { ApiError, apiFetch } from '../../lib/api';
 import { fmtInr } from '../../lib/invoiceSummary';
-import { fetchAuthorizedDownload, triggerBlobDownload } from '../../lib/pdfDownload';
 import { usePermission } from '../../lib/permissions';
-import { useAuthStore } from '../../stores/authStore';
 
 interface FactorySummaryDto {
   id: string;
@@ -48,41 +39,6 @@ interface FactorySummaryDto {
 
 interface FactorySummariesResponse {
   suppliers: FactorySummaryDto[];
-  kpis: {
-    total_payable: number;
-    paid_today: number;
-    paid_this_month: number;
-    factories_with_due: number;
-  };
-}
-
-interface SupplierPaymentItem {
-  id: string;
-  voucher_no: string | null;
-  supplier_id: string;
-  supplier_name: string;
-  purchase_invoice_id: string | null;
-  purchase_invoice: {
-    id: string;
-    invoice_no: string;
-    grand_total: number;
-    invoice_date: string;
-  } | null;
-  bank_account_id: string | null;
-  bank_account: {
-    id: string;
-    bank_name: string;
-    account_number: string;
-    branch_name: string;
-    ifsc_code: string;
-    label: string;
-  } | null;
-  amount: number;
-  mode: string;
-  reference: string | null;
-  notes: string | null;
-  paid_at: string;
-  recorded_by: string;
 }
 
 interface PurchaseBillLite {
@@ -99,14 +55,6 @@ const PAY_MODES = [
   { value: 'CHEQUE', label: 'Cheque' },
   { value: 'CASH', label: 'Cash' },
 ] as const;
-
-const MODE_FILTER_OPTIONS = [
-  { value: 'ALL', label: 'All Modes' },
-  { value: 'CASH', label: 'Cash' },
-  { value: 'UPI', label: 'UPI' },
-  { value: 'NET_BANKING', label: 'Net Banking / NEFT / RTGS' },
-  { value: 'CHEQUE', label: 'Cheque' },
-];
 
 function todayYmd(): string {
   const d = new Date();
@@ -127,25 +75,18 @@ function fmtShortDate(iso: string | null): string {
 
 export function PurchasePaymentsPage() {
   const queryClient = useQueryClient();
-  const user = useAuthStore((s) => s.user);
+  const navigate = useNavigate();
+  const location = useLocation();
   const canManage = usePermission('purchases.manage');
-  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
+  const suppliersBasePath = location.pathname.startsWith('/worker')
+    ? '/worker/suppliers'
+    : '/admin/suppliers';
 
-  const [activeTab, setActiveTab] = useState<'factories' | 'history'>('factories');
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [exporting, setExporting] = useState(false);
 
-  // Tab 1 filters
+  // Factory-Wise Payables filters
   const [sumQuery, setSumQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'DUE' | 'SETTLED' | 'ADVANCE'>('ALL');
-
-  // Tab 2 filters
-  const [histSupplierId, setHistSupplierId] = useState('');
-  const [histBankId, setHistBankId] = useState('');
-  const [histMode, setHistMode] = useState('ALL');
-  const [histFrom, setHistFrom] = useState('');
-  const [histTo, setHistTo] = useState('');
-  const [histSearch, setHistSearch] = useState('');
 
   // Modal state
   const [payOpen, setPayOpen] = useState(false);
@@ -158,10 +99,8 @@ export function PurchasePaymentsPage() {
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<SupplierPaymentItem | null>(null);
 
   useBackClose(payOpen, () => setPayOpen(false));
-  useBackClose(Boolean(deleteTarget), () => setDeleteTarget(null));
 
   const bankAccountsQuery = useQuery({
     queryKey: ['bank-accounts', 'active'],
@@ -193,23 +132,6 @@ export function PurchasePaymentsPage() {
     queryFn: () => apiFetch<FactorySummariesResponse>(`/api/purchases/payments/summaries${sumQs}`),
   });
 
-  const histQs = useMemo(() => {
-    const p = new URLSearchParams();
-    if (histSupplierId) p.set('supplierId', histSupplierId);
-    if (histBankId) p.set('bankAccountId', histBankId);
-    if (histMode && histMode !== 'ALL') p.set('mode', histMode);
-    if (histFrom) p.set('from', histFrom);
-    if (histTo) p.set('to', histTo);
-    if (histSearch.trim()) p.set('q', histSearch.trim());
-    return p.toString() ? `?${p.toString()}` : '';
-  }, [histSupplierId, histBankId, histMode, histFrom, histTo, histSearch]);
-
-  const historyQuery = useQuery({
-    queryKey: ['purchase-payments-history', histQs],
-    enabled: activeTab === 'history',
-    queryFn: () => apiFetch<{ payments: SupplierPaymentItem[] }>(`/api/purchases/payments${histQs}`),
-  });
-
   const supplierBillsQuery = useQuery({
     queryKey: ['purchases', 'for-supplier', supplierId],
     enabled: payOpen && Boolean(supplierId),
@@ -219,15 +141,14 @@ export function PurchasePaymentsPage() {
       ),
   });
 
-  const kpis = summariesQuery.data?.kpis ?? allFactoriesQuery.data?.kpis;
   const allFactories = allFactoriesQuery.data?.suppliers ?? [];
   const visibleFactories = summariesQuery.data?.suppliers ?? [];
-  const payments = historyQuery.data?.payments ?? [];
   const selectedFactory = allFactories.find((s) => s.id === supplierId) ?? null;
 
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['purchase-payment-summaries'] });
-    void queryClient.invalidateQueries({ queryKey: ['purchase-payments-history'] });
+    void queryClient.invalidateQueries({ queryKey: ['purchase-payments'] });
+    void queryClient.invalidateQueries({ queryKey: ['supplier-payments'] });
     void queryClient.invalidateQueries({ queryKey: ['suppliers'] });
     void queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
     void queryClient.invalidateQueries({ queryKey: ['accounting-overview'] });
@@ -265,28 +186,6 @@ export function PurchasePaymentsPage() {
     },
   });
 
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) =>
-      apiFetch<{ voucher_no: string | null }>(`/api/purchases/payments/${id}`, {
-        method: 'DELETE',
-      }),
-    onSuccess: (res) => {
-      invalidateAll();
-      setDeleteTarget(null);
-      setBanner({
-        type: 'ok',
-        text: `Reversed payment ${res.voucher_no ?? ''}. Factory payable and bank balance restored.`,
-      });
-    },
-    onError: (err) => {
-      setDeleteTarget(null);
-      setBanner({
-        type: 'err',
-        text: err instanceof ApiError ? err.message : 'Failed to reverse payment',
-      });
-    },
-  });
-
   const openPayModal = (presetSupplierId = '') => {
     setSupplierId(presetSupplierId);
     setPurchaseInvoiceId('');
@@ -300,25 +199,6 @@ export function PurchasePaymentsPage() {
     setModalError(null);
     setPayOpen(true);
   };
-
-  const handleExport = async () => {
-    setExporting(true);
-    try {
-      const { blob, filename } = await fetchAuthorizedDownload(
-        `/api/purchases/payments/export.xlsx${histQs}`,
-        'Factory_Purchase_Payments.xlsx'
-      );
-      triggerBlobDownload(blob, filename);
-    } catch (err) {
-      setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Export failed' });
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const hasHistFilters = Boolean(
-    histSupplierId || histBankId || histFrom || histTo || histSearch.trim() || histMode !== 'ALL'
-  );
 
   return (
     <div className="space-y-4">
@@ -362,393 +242,143 @@ export function PurchasePaymentsPage() {
         </div>
       )}
 
-      {/* 4 Semantic KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-            <Wallet className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
-              Total Payable to Factories
-            </p>
-            <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5 truncate">
-              {kpis ? fmtInr(kpis.total_payable) : '—'}
-            </p>
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-            <IndianRupee className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
-              Paid Today
-            </p>
-            <p className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5 truncate">
-              {kpis ? fmtInr(kpis.paid_today) : '—'}
-            </p>
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-[#1E3A5F] flex items-center justify-center shrink-0">
-            <TrendingUp className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
-              Paid This Month
-            </p>
-            <p className="text-lg font-bold text-[#1E3A5F] tabular-nums mt-0.5 truncate">
-              {kpis ? fmtInr(kpis.paid_this_month) : '—'}
-            </p>
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
-            <Users className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
-              Factories with Due
-            </p>
-            <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-              {kpis ? kpis.factories_with_due : '—'}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Card with 2 Tabs */}
+      {/* Factory-Wise Payables */}
       <section className="bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden">
-        <div className="px-4 sm:px-5 pt-3 border-b border-slate-200 flex items-center gap-6">
-          <button
-            type="button"
-            onClick={() => setActiveTab('factories')}
-            className={`pb-3 text-sm font-semibold border-b-2 transition-colors ${
-              activeTab === 'factories'
-                ? 'border-[#1E3A5F] text-[#1E3A5F]'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Factory-Wise Payables
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('history')}
-            className={`pb-3 text-sm font-semibold border-b-2 transition-colors ${
-              activeTab === 'history'
-                ? 'border-[#1E3A5F] text-[#1E3A5F]'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Purchase Payments History
-          </button>
-        </div>
-
-        {activeTab === 'factories' ? (
-          <div className="p-4 sm:p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-              <SearchAutocomplete
-                value={sumQuery}
-                onChange={setSumQuery}
-                options={allFactories.map((s) => ({
-                  value: s.firm_name,
-                  label: s.firm_name,
-                  sublabel: [s.city || s.state, s.mobile].filter(Boolean).join(' • ') || undefined,
-                }))}
-                placeholder="Search factory, city, GSTIN..."
-                className="flex-1 max-w-sm"
-              />
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    ['ALL', 'All'],
-                    ['DUE', 'Due'],
-                    ['SETTLED', 'Settled'],
-                    ['ADVANCE', 'Advance'],
-                  ] as const
-                ).map(([v, l]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => setStatusFilter(v)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
-                      statusFilter === v
-                        ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {l}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="overflow-x-auto border border-slate-200 rounded-xl">
-              <table className="w-full text-left border-collapse min-w-[820px]">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    <th className="py-2.5 px-3.5">Factory / Supplier</th>
-                    <th className="py-2.5 px-3 text-right">Total Purchases</th>
-                    <th className="py-2.5 px-3 text-right">Debit Notes</th>
-                    <th className="py-2.5 px-3 text-right">Total Paid</th>
-                    <th className="py-2.5 px-3 text-right">Remaining Payable</th>
-                    <th className="py-2.5 px-3">Last Paid</th>
-                    <th className="py-2.5 px-3.5 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {summariesQuery.isLoading ? (
-                    <TableRowsSkeleton cols={7} rows={5} />
-                  ) : visibleFactories.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
-                        No factories match your filter.
-                      </td>
-                    </tr>
-                  ) : (
-                    visibleFactories.map((s) => (
-                      <tr key={s.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-3.5">
-                          <div className="font-semibold text-slate-900">{s.firm_name}</div>
-                          <div className="text-xs text-slate-500">
-                            {[s.city || s.state, s.mobile].filter(Boolean).join(' • ')}
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 text-right tabular-nums text-slate-700">
-                          {fmtInr(s.total_purchases)}
-                        </td>
-                        <td className="py-3 px-3 text-right tabular-nums text-slate-600">
-                          {s.total_debit_notes > 0 ? fmtInr(s.total_debit_notes) : '—'}
-                        </td>
-                        <td className="py-3 px-3 text-right tabular-nums font-medium text-emerald-700">
-                          {fmtInr(s.total_paid)}
-                        </td>
-                        <td className="py-3 px-3 text-right tabular-nums">
-                          {s.status === 'DUE' ? (
-                            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-200">
-                              {fmtInr(s.remaining_payable)}
-                            </span>
-                          ) : s.status === 'ADVANCE' ? (
-                            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-100 text-sky-800 border border-sky-200">
-                              Adv {fmtInr(s.advance_paid)}
-                            </span>
-                          ) : (
-                            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
-                              Settled
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-3 px-3 text-xs text-slate-600">
-                          {s.last_paid_date ? (
-                            <div>
-                              <div className="font-medium text-slate-800">{fmtShortDate(s.last_paid_date)}</div>
-                              {s.last_paid_amount !== null && (
-                                <div className="tabular-nums text-slate-500">{fmtInr(s.last_paid_amount)}</div>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-slate-400">No payments yet</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-3.5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            {canManage && (
-                              <button
-                                type="button"
-                                onClick={() => openPayModal(s.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#C2410C]/10 hover:bg-[#C2410C] text-[#C2410C] hover:text-white text-xs font-semibold transition-colors"
-                              >
-                                <IndianRupee className="w-3.5 h-3.5" />
-                                Pay Factory
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHistSupplierId(s.id);
-                                setActiveTab('history');
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold"
-                            >
-                              <History className="w-3.5 h-3.5" />
-                              History
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ) : (
-          <div className="p-4 sm:p-5 space-y-4">
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">Factory</label>
-                  <CustomSelect
-                    value={histSupplierId}
-                    onChange={setHistSupplierId}
-                    searchable
-                    options={[
-                      { value: '', label: 'All Factories' },
-                      ...allFactories.map((s) => ({ value: s.id, label: s.firm_name })),
-                    ]}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">Bank Account</label>
-                  <CustomSelect
-                    value={histBankId}
-                    onChange={setHistBankId}
-                    options={[
-                      { value: '', label: 'All Banks' },
-                      ...bankAccounts.map((b) => ({ value: b.id, label: b.label })),
-                    ]}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">Mode</label>
-                  <CustomSelect
-                    value={histMode}
-                    onChange={setHistMode}
-                    options={MODE_FILTER_OPTIONS}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">From</label>
-                  <CustomDatePicker value={histFrom} onChange={setHistFrom} placeholder="Start" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">To</label>
-                  <CustomDatePicker value={histTo} onChange={setHistTo} placeholder="End" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">Search Inv/UTR</label>
-                  <input
-                    value={histSearch}
-                    onChange={(e) => setHistSearch(e.target.value)}
-                    placeholder="Invoice, UTR..."
-                    className="w-full h-[42px] px-3 text-sm border border-slate-300 rounded-lg bg-white"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-end gap-2">
-                {hasHistFilters && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHistSupplierId('');
-                      setHistBankId('');
-                      setHistMode('ALL');
-                      setHistFrom('');
-                      setHistTo('');
-                      setHistSearch('');
-                    }}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Clear
-                  </button>
-                )}
+        <div className="p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <SearchAutocomplete
+              value={sumQuery}
+              onChange={setSumQuery}
+              options={allFactories.map((s) => ({
+                value: s.firm_name,
+                label: s.firm_name,
+                sublabel: [s.city || s.state, s.mobile].filter(Boolean).join(' • ') || undefined,
+              }))}
+              placeholder="Search factory, city, GSTIN..."
+              className="flex-1 max-w-sm"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['ALL', 'All'],
+                  ['DUE', 'Due'],
+                  ['SETTLED', 'Settled'],
+                  ['ADVANCE', 'Advance'],
+                ] as const
+              ).map(([v, l]) => (
                 <button
+                  key={v}
                   type="button"
-                  disabled={exporting}
-                  onClick={() => void handleExport()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold disabled:opacity-50"
+                  onClick={() => setStatusFilter(v)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                    statusFilter === v
+                      ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  Export Excel
+                  {l}
                 </button>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto border border-slate-200 rounded-xl">
-              <table className="w-full text-left border-collapse min-w-[960px]">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    <th className="py-2.5 px-3">Date</th>
-                    <th className="py-2.5 px-3">Voucher No</th>
-                    <th className="py-2.5 px-3">Factory</th>
-                    <th className="py-2.5 px-3">Purchase Invoice No.</th>
-                    <th className="py-2.5 px-3 text-right">Amount (₹)</th>
-                    <th className="py-2.5 px-3">Mode</th>
-                    <th className="py-2.5 px-3">Paid From Bank</th>
-                    <th className="py-2.5 px-3">UTR / Ref</th>
-                    <th className="py-2.5 px-3">Notes</th>
-                    <th className="py-2.5 px-3">Recorded By</th>
-                    {isAdmin && <th className="py-2.5 px-3 text-right">Action</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs sm:text-[13px]">
-                  {historyQuery.isLoading ? (
-                    <TableRowsSkeleton cols={isAdmin ? 11 : 10} rows={5} />
-                  ) : payments.length === 0 ? (
-                    <tr>
-                      <td colSpan={isAdmin ? 11 : 10} className="py-10 text-center text-sm text-slate-500">
-                        No factory purchase payments recorded yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    payments.map((p) => (
-                      <tr key={p.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-3 whitespace-nowrap">{fmtShortDate(p.paid_at)}</td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
-                            {p.voucher_no || '—'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 font-semibold text-slate-900">{p.supplier_name}</td>
-                        <td className="py-3 px-3 font-mono text-xs text-slate-700">
-                          {p.purchase_invoice?.invoice_no ?? 'On Account'}
-                        </td>
-                        <td className="py-3 px-3 text-right font-bold text-[#C2410C] tabular-nums whitespace-nowrap">
-                          {fmtInr(p.amount)}
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-semibold">
-                            {p.mode}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-xs font-medium text-[#1E3A5F] whitespace-nowrap">
-                          {p.mode.toUpperCase() === 'CASH'
-                            ? 'Cash'
-                            : p.bank_account
-                              ? p.bank_account.label
-                              : 'Bank / UPI'}
-                        </td>
-                        <td className="py-3 px-3 font-mono text-xs text-slate-600">
-                          {p.reference || '—'}
-                        </td>
-                        <td className="py-3 px-3 text-xs text-slate-600 max-w-[160px] truncate">
-                          {p.notes || '—'}
-                        </td>
-                        <td className="py-3 px-3 text-xs text-slate-600 whitespace-nowrap">
-                          {p.recorded_by}
-                        </td>
-                        {isAdmin && (
-                          <td className="py-3 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(p)}
-                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
-                              title="Reverse payment"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </td>
-                        )}
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+              ))}
             </div>
           </div>
-        )}
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left border-collapse min-w-[820px]">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <th className="py-2.5 px-3.5">Factory / Supplier</th>
+                  <th className="py-2.5 px-3 text-right">Total Purchases</th>
+                  <th className="py-2.5 px-3 text-right">Debit Notes</th>
+                  <th className="py-2.5 px-3 text-right">Total Paid</th>
+                  <th className="py-2.5 px-3 text-right">Remaining Payable</th>
+                  <th className="py-2.5 px-3">Last Paid</th>
+                  <th className="py-2.5 px-3.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {summariesQuery.isLoading ? (
+                  <TableRowsSkeleton cols={7} rows={5} />
+                ) : visibleFactories.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
+                      No factories match your filter.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleFactories.map((s) => (
+                    <tr key={s.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-3.5">
+                        <div className="font-semibold text-slate-900">{s.firm_name}</div>
+                        <div className="text-xs text-slate-500">
+                          {[s.city || s.state, s.mobile].filter(Boolean).join(' • ')}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right tabular-nums text-slate-700">
+                        {fmtInr(s.total_purchases)}
+                      </td>
+                      <td className="py-3 px-3 text-right tabular-nums text-slate-600">
+                        {s.total_debit_notes > 0 ? fmtInr(s.total_debit_notes) : '—'}
+                      </td>
+                      <td className="py-3 px-3 text-right tabular-nums font-medium text-emerald-700">
+                        {fmtInr(s.total_paid)}
+                      </td>
+                      <td className="py-3 px-3 text-right tabular-nums">
+                        {s.status === 'DUE' ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-200">
+                            {fmtInr(s.remaining_payable)}
+                          </span>
+                        ) : s.status === 'ADVANCE' ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-100 text-sky-800 border border-sky-200">
+                            Adv {fmtInr(s.advance_paid)}
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
+                            Settled
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-xs text-slate-600">
+                        {s.last_paid_date ? (
+                          <div>
+                            <div className="font-medium text-slate-800">{fmtShortDate(s.last_paid_date)}</div>
+                            {s.last_paid_amount !== null && (
+                              <div className="tabular-nums text-slate-500">{fmtInr(s.last_paid_amount)}</div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">No payments yet</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {canManage && (
+                            <button
+                              type="button"
+                              onClick={() => openPayModal(s.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#C2410C]/10 hover:bg-[#C2410C] text-[#C2410C] hover:text-white text-xs font-semibold transition-colors"
+                            >
+                              <IndianRupee className="w-3.5 h-3.5" />
+                              Pay Factory
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => navigate(`${suppliersBasePath}?history=${encodeURIComponent(s.id)}`)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold"
+                            title="View payment history under Suppliers"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                            History
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       {/* + Pay Factory Modal */}
@@ -971,40 +601,6 @@ export function PurchasePaymentsPage() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {deleteTarget && (
-        <div
-          className="fixed inset-0 z-[70] bg-[#F1F5F9] flex items-center justify-center p-3"
-          onClick={() => setDeleteTarget(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
-            <h3 className="text-base font-bold text-slate-900">Reverse Purchase Payment?</h3>
-            <p className="text-xs text-slate-600">
-              Delete voucher <span className="font-mono font-semibold">{deleteTarget.voucher_no || '—'}</span> of{' '}
-              <strong>{fmtInr(deleteTarget.amount)}</strong> paid to <strong>{deleteTarget.supplier_name}</strong>?
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deleteMutation.isPending}
-                onClick={() => deleteMutation.mutate(deleteTarget.id)}
-                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold disabled:opacity-50"
-              >
-                {deleteMutation.isPending ? 'Reversing...' : 'Reverse Payment'}
-              </button>
-            </div>
           </div>
         </div>
       )}

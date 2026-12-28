@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { Building2, Edit2, IndianRupee, Plus, Trash2, X } from 'lucide-react';
+import { SupplierPaymentHistoryView } from '../../components/SupplierPaymentHistoryView';
 import { CustomSelect } from '../../components/ui/CustomSelect';
 import { SearchAutocomplete } from '../../components/ui/SearchAutocomplete';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -66,6 +68,8 @@ const EMPTY_FORM: SupplierForm = {
 export function SuppliersPage() {
   const canManage = usePermission('suppliers.manage');
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const historySupplierId = searchParams.get('history') || '';
 
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -88,6 +92,13 @@ export function SuppliersPage() {
       apiFetch<{ suppliers: SupplierDto[] }>(
         `/api/suppliers?includeInactive=true${search.trim() ? `&search=${encodeURIComponent(search.trim())}` : ''}`
       ),
+  });
+
+  // Unfiltered lookup so deep links like /suppliers?history=<id> always resolve even when search is set
+  const allSuppliersQuery = useQuery({
+    queryKey: ['suppliers', 'all-lookup'],
+    enabled: Boolean(historySupplierId),
+    queryFn: () => apiFetch<{ suppliers: SupplierDto[] }>('/api/suppliers?includeInactive=true'),
   });
 
   const saveMutation = useMutation({
@@ -166,7 +177,12 @@ export function SuppliersPage() {
       setPayRef('');
       setPayNotes('');
       void queryClient.invalidateQueries({ queryKey: ['suppliers'] });
+      void queryClient.invalidateQueries({ queryKey: ['supplier-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['purchase-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['purchase-payment-summaries'] });
+      void queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['accounting-overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['accounting-preview'] });
     },
     onError: (err) =>
       setStatusMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'Payment failed' }),
@@ -174,6 +190,31 @@ export function SuppliersPage() {
 
   const suppliers = suppliersQuery.data?.suppliers ?? [];
   const totalPayable = suppliers.reduce((s, x) => s + x.closing_payable, 0);
+
+  const historySupplier = historySupplierId
+    ? (allSuppliersQuery.data?.suppliers ?? suppliers).find((s) => s.id === historySupplierId) ?? null
+    : null;
+
+  const openHistory = (supplierId: string) => {
+    setStatusMsg(null);
+    const next = new URLSearchParams(searchParams);
+    next.set('history', supplierId);
+    setSearchParams(next);
+  };
+
+  const closeHistory = () => {
+    setStatusMsg(null);
+    const next = new URLSearchParams(searchParams);
+    next.delete('history');
+    setSearchParams(next);
+  };
+
+  const openPayModalFor = (s: SupplierDto) => {
+    setPayTarget(s);
+    setPayAmount(s.closing_payable > 0 ? String(s.closing_payable) : '');
+    setPayRef('');
+    setPayNotes('');
+  };
 
   const openEdit = (s: SupplierDto) => {
     setFormError(null);
@@ -194,6 +235,129 @@ export function SuppliersPage() {
     });
     setModalOpen(true);
   };
+
+  const payModalNode = payTarget ? (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-3"
+      onClick={() => setPayTarget(null)}
+    >
+      <div
+        className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 bg-[#1E3A5F] text-white">
+          <h3 className="font-bold text-sm">Record Payment — {payTarget.firm_name}</h3>
+          <button type="button" onClick={() => setPayTarget(null)} className="p-1 rounded-lg hover:bg-white/15">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            paymentMutation.mutate();
+          }}
+          className="p-5 space-y-3 text-sm"
+        >
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Amount Paid (₹) *</label>
+            <input
+              type="number"
+              required
+              min={0.01}
+              step="0.01"
+              value={payAmount}
+              onChange={(e) => setPayAmount(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Mode *</label>
+            <CustomSelect
+              label="Payment Mode"
+              value={payMode}
+              onChange={(v) => setPayMode(v as typeof payMode)}
+              options={[
+                { value: 'NEFT', label: 'NEFT / Bank Transfer' },
+                { value: 'UPI', label: 'UPI' },
+                { value: 'RTGS', label: 'RTGS' },
+                { value: 'CHEQUE', label: 'Cheque' },
+                { value: 'CASH', label: 'Cash' },
+              ]}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">UTR / Cheque Ref</label>
+            <input
+              value={payRef}
+              onChange={(e) => setPayRef(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Notes</label>
+            <input
+              value={payNotes}
+              onChange={(e) => setPayNotes(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => setPayTarget(null)}
+              className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={paymentMutation.isPending}
+              className="px-4 py-2 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs font-semibold"
+            >
+              {paymentMutation.isPending ? 'Saving...' : 'Save Payment'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  ) : null;
+
+  if (historySupplierId) {
+    if (!historySupplier) {
+      return (
+        <div className="bg-white border border-slate-200/80 rounded-2xl p-6 shadow-xs space-y-3">
+          {allSuppliersQuery.isLoading || suppliersQuery.isLoading ? (
+            <TableRowsSkeleton rows={5} cols={6} />
+          ) : (
+            <div className="text-center py-8 space-y-3">
+              <p className="text-sm text-slate-600">Supplier not found.</p>
+              <button
+                type="button"
+                onClick={closeHistory}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+              >
+                ← Back to Suppliers
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <>
+        <SupplierPaymentHistoryView
+          supplier={historySupplier}
+          canManage={canManage}
+          onBack={closeHistory}
+          onPay={openPayModalFor}
+          externalBanner={statusMsg}
+          onDismissExternalBanner={() => setStatusMsg(null)}
+        />
+        {payModalNode}
+      </>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -283,7 +447,14 @@ export function SuppliersPage() {
                 {suppliers.map((s) => (
                   <tr key={s.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
-                      <div className="font-bold text-slate-900">{s.firm_name}</div>
+                      <button
+                        type="button"
+                        onClick={() => openHistory(s.id)}
+                        title="View payment history"
+                        className="font-bold text-slate-900 hover:text-orange-700 hover:underline cursor-pointer text-left transition-colors"
+                      >
+                        {s.firm_name}
+                      </button>
                       <div className="text-xs text-slate-500">
                         {s.contact_person || '—'} {s.mobile ? `• ${s.mobile}` : ''}
                       </div>
@@ -313,10 +484,7 @@ export function SuppliersPage() {
                         <>
                           <button
                             type="button"
-                            onClick={() => {
-                              setPayTarget(s);
-                              setPayAmount(s.closing_payable > 0 ? String(s.closing_payable) : '');
-                            }}
+                            onClick={() => openPayModalFor(s)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1E3A5F] hover:bg-[#162D4A] text-white text-xs font-semibold"
                           >
                             <IndianRupee className="w-3 h-3" />
@@ -495,91 +663,7 @@ export function SuppliersPage() {
       )}
 
       {/* Supplier Payment Modal */}
-      {payTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#F1F5F9] p-3"
-          onClick={() => setPayTarget(null)}
-        >
-          <div
-            className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between px-5 py-3.5 bg-[#1E3A5F] text-white">
-              <h3 className="font-bold text-sm">Record Payment — {payTarget.firm_name}</h3>
-              <button type="button" onClick={() => setPayTarget(null)} className="p-1 rounded-lg hover:bg-white/15">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                paymentMutation.mutate();
-              }}
-              className="p-5 space-y-3 text-sm"
-            >
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Amount Paid (₹) *</label>
-                <input
-                  type="number"
-                  required
-                  min={0.01}
-                  step="0.01"
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Mode *</label>
-                <CustomSelect
-                  label="Payment Mode"
-                  value={payMode}
-                  onChange={(v) => setPayMode(v as typeof payMode)}
-                  options={[
-                    { value: 'NEFT', label: 'NEFT / Bank Transfer' },
-                    { value: 'UPI', label: 'UPI' },
-                    { value: 'RTGS', label: 'RTGS' },
-                    { value: 'CHEQUE', label: 'Cheque' },
-                    { value: 'CASH', label: 'Cash' },
-                  ]}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">UTR / Cheque Ref</label>
-                <input
-                  value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Notes</label>
-                <input
-                  value={payNotes}
-                  onChange={(e) => setPayNotes(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setPayTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={paymentMutation.isPending}
-                  className="px-4 py-2 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs font-semibold"
-                >
-                  {paymentMutation.isPending ? 'Saving...' : 'Save Payment'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {payModalNode}
     </div>
   );
 }
